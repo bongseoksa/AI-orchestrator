@@ -10,13 +10,29 @@ IGNORE_DIRS = {
     "__pycache__", ".cache", "dist", "build", ".turbo",
 }
 
-# 허용하는 프로젝트 루트
+# 허용하는 프로젝트 루트 (레포들이 모인 상위 폴더)
 PROJECT_BASE = Path(__file__).resolve().parent.parent.parent.parent
+# 이 레포 루트
+ORCH_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def _resolve(path_str: str) -> Path:
+    """상대경로 해석. 실행 위치(cwd)에 기대지 않는다.
+    이 레포 루트 기준(`CLAUDE.md`, `src/...`, `.`)을 먼저 보고, 없으면 레포 상위 폴더 기준
+    (`AI-orchestrator/...`, `AI-Interview-web/...`)으로 본다. 새 파일은 첫 폴더가 상위 폴더의 레포면 그 레포에 둔다."""
+    p = Path(path_str).expanduser()
+    if p.is_absolute():
+        return p
+    if (ORCH_ROOT / p).exists():
+        return ORCH_ROOT / p
+    if (PROJECT_BASE / p).exists() or (p.parts and (PROJECT_BASE / p.parts[0]).is_dir()):
+        return PROJECT_BASE / p
+    return ORCH_ROOT / p
 
 
 def _validate_path(path_str: str) -> Path:
     """경로가 프로젝트 범위 내인지 검증한다. 심볼릭 링크를 해석하여 경로 탈출을 방지."""
-    p = Path(path_str).resolve(strict=False)
+    p = _resolve(path_str).resolve(strict=False)
     try:
         p.relative_to(PROJECT_BASE)
     except ValueError:

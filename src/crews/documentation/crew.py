@@ -1,4 +1,8 @@
-"""서기관리 Crew (문서 감사 + CHANGELOG 동기화 + 노션 읽기/쓰기)"""
+"""서기관리 Crew (문서 감사 + CHANGELOG 동기화 + 노션 편집안 초안)
+
+노션은 읽기만 한다. 노션 편집은 CLAUDE.md "노션 작성 원칙"에 따라 브라우저 UI에서 하므로
+노션 쓰기 도구와 레포 파일 쓰기 도구를 연결하지 않는다. 산출물은 각 Task의 output_file로만 남긴다.
+"""
 
 from crewai import Agent, Crew, Process, Task
 from crewai.project import CrewBase, agent, crew, task
@@ -6,23 +10,19 @@ from crewai.agents.agent_builder.base_agent import BaseAgent
 from typing import List
 
 from src.config.llm import get_llm, HIGH_PERF_MODEL
-from src.tools.file_tools import list_directory_recursive, read_file, write_file
+from src.tools.file_tools import list_directory_recursive, read_file
 from src.tools.notion_tools import (
     list_notion_pages,
     read_notion_page,
     read_notion_page_full,
-    append_to_notion_page,
     search_notion_blocks,
-    update_notion_block,
-    delete_notion_block,
-    insert_after_notion_block,
     query_notion_database,
 )
 
 
 @CrewBase
 class DocumentationCrew:
-    """문서 정합성 검증, 변경 이력 관리, 노션 직접 읽기/쓰기 Crew"""
+    """문서 정합성 검증, 변경 이력 관리, 노션 편집안 초안 Crew (노션 읽기 전용)"""
 
     agents: List[BaseAgent]
     tasks: List[Task]
@@ -38,15 +38,10 @@ class DocumentationCrew:
             tools=[
                 list_directory_recursive,
                 read_file,
-                write_file,
                 list_notion_pages,
                 read_notion_page,
                 read_notion_page_full,
-                append_to_notion_page,
                 search_notion_blocks,
-                update_notion_block,
-                delete_notion_block,
-                insert_after_notion_block,
                 query_notion_database,
             ],
             allow_delegation=False,

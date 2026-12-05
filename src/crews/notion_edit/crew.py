@@ -1,4 +1,7 @@
-"""노션 편집 Crew — AI 모델이 검색 결과를 검증하여 정확한 블록을 편집"""
+"""노션 편집안 Crew — AI 모델이 검색 결과를 검증하여 블록 단위 편집안을 쓴다
+
+노션은 읽기만 한다. 반영은 CLAUDE.md "노션 작성 원칙"에 따라 브라우저 UI에서 하므로 쓰기 도구를 연결하지 않는다.
+"""
 
 from typing import List
 
@@ -10,17 +13,13 @@ from src.config.llm import get_llm, HIGH_PERF_MODEL
 from src.tools.notion_tools import (
     read_notion_page,
     read_notion_page_full,
-    append_to_notion_page,
     search_notion_blocks,
-    update_notion_block,
-    delete_notion_block,
-    insert_after_notion_block,
 )
 
 
 @CrewBase
 class NotionEditCrew:
-    """AI 모델이 검색 결과를 분석하여 정확한 노션 블록을 편집하는 Crew"""
+    """AI 모델이 검색 결과를 분석하여 노션 블록 단위 편집안을 쓰는 Crew (노션 읽기 전용)"""
 
     agents: List[BaseAgent]
     tasks: List[Task]
@@ -36,11 +35,7 @@ class NotionEditCrew:
             tools=[
                 read_notion_page,
                 read_notion_page_full,
-                append_to_notion_page,
                 search_notion_blocks,
-                update_notion_block,
-                delete_notion_block,
-                insert_after_notion_block,
             ],
             allow_delegation=False,
             verbose=True,

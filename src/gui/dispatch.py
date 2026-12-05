@@ -4,6 +4,9 @@
   1명  → 채팅 답변. 회의록/결정사항 없음
   2명+ → 회의. 서기 Task 추가 + 문서 2건 생성 → 확인함
   디자인 회의 → 고정 패널 5명 + 서기. `@design` 또는 라우터의 design 판정 (07 §5-2)
+  노션 문서 작업 → 서기에이전트 섹션별 편집안(src/gui/notion_docs.py). `@docs` 또는 '노션'+갱신 낱말 (CLAUDE.md "노션 작성 원칙")
+
+모든 LLM 호출은 로컬 Ollama(`get_llm`)다. 쓰기 권한 에이전트는 @멘션으로만 부른다.
 
 회의(2명+)는 라운드 회의로 진행한다 (07 §5-3). 진행은 코드 규칙, 발언과 정리는 로컬 모델.
 회의 중 사용자 의견은 `@meeting 내용`으로 받아 다음 라운드에 넣는다.
@@ -54,6 +57,19 @@ DESIGN_PANEL: dict[str, str] = {
     "qa-engineer": "TC, 기능 시나리오, 서비스 시나리오를 검토한다",
 }
 DESIGN_SECRETARY_FOCUS = "진행 내용을 기록한다. 참석자별 관점을 남기고 결정사항, 미결, 액션아이템을 정리한다"
+
+# ── 노션 문서 작업 (CLAUDE.md "노션 작성 원칙") ──
+# 노션 문서를 고치거나 최신화하라는 지시는 서기에이전트 관문으로 보낸다.
+# 결과는 편집안 파일(output/notion-update-draft.md)이고 노션에는 쓰지 않는다(반영은 브라우저 UI).
+# 실행은 src/gui/notion_docs.py: 코드가 레포 사실과 노션 본문을 모으고, 서기에이전트가 섹션별로 대조한다.
+# `@docs`로 강제할 수 있다. 다른 @멘션이 있으면 멘션을 따른다.
+DOCS_TAG = "docs"
+_NOTION_WORD = re.compile(r"노션|notion", re.I)
+_DOC_UPDATE_WORD = re.compile(r"최신화|반영|업데이트|갱신|동기화|보완|수정|편집|정리|고쳐|고치")
+
+
+def is_notion_docs_request(text: str) -> bool:
+    return bool(_NOTION_WORD.search(text) and _DOC_UPDATE_WORD.search(text))
 
 # 최근 대화 — 라우터 프롬프트에 주입. CrewAI Memory/벡터 DB 안 쓴다 (07 §11)
 _history: deque[str] = deque(maxlen=10)
@@ -184,6 +200,11 @@ def route(text: str, llm_call: Callable[[str], str] | None = None) -> dict[str, 
         agenda = _MENTION.sub("", text).strip() or "지시"
         return {"agents": mentioned, "agenda": trim(agenda), "design": False, "ask": None}
 
+    plain = _MENTION.sub("", text).strip()
+    if DOCS_TAG in tags or is_notion_docs_request(plain):  # 노션 문서 작업 — 서기 관문, LLM 스킵
+        return {"agents": [SECRETARY_ID], "agenda": trim(" ".join(plain.split()) or "노션 문서 편집안"),
+                "design": False, "ask": None, "notion_docs": True}
+
     if llm_call is None:
         llm = get_llm(DEFAULT_MODEL)
         llm_call = lambda p: str(llm.call(p))  # noqa: E731
@@ -197,7 +218,9 @@ def route(text: str, llm_call: Callable[[str], str] | None = None) -> dict[str, 
     if (parsed or {}).get("design") is True:
         return {"agents": list(DESIGN_PANEL), "agenda": agenda, "design": True, "ask": None}
 
-    agents = [a for a in (parsed or {}).get("agents", []) if a in valid and a != SECRETARY_ID]
+    # 쓰기 권한 에이전트(WRITER_IDS)는 @멘션으로만 부른다. 라우터 판단으로 레포에 파일을 쓰지 않게 한다
+    agents = [a for a in (parsed or {}).get("agents", [])
+              if a in valid and a != SECRETARY_ID and a not in WRITER_IDS]
     if not agents:
         ask = (parsed or {}).get("ask") or "누구에게 시킬까요? @멘션으로 지정해 주세요."
         return {"agents": [], "agenda": "", "ask": ask}
@@ -676,6 +699,10 @@ def dispatch(text: str, on_event: Callable[[str, dict], None] | None = None) -> 
     run_id = f"chat_{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:6]}"
 
     def _run() -> Any:
+        if decision.get("notion_docs"):
+            result = run_notion_docs(instruction)
+            _history.append(f"결과({agenda}): 노션 편집안 작성")
+            return result
         if design or len(agent_ids) >= 2:
             from src.gui.listener import gui_listener
             with gui_listener.meeting_scope(run_id, f"회의: {agenda}"):
@@ -688,7 +715,21 @@ def dispatch(text: str, on_event: Callable[[str, dict], None] | None = None) -> 
         _history.append(f"결과({agenda}): {str(result)[:200]}")
         return result
 
-    return {"run_id": run_id, "agents": agent_ids, "agenda": agenda, "design": design, "run": _run}
+    return {"run_id": run_id, "agents": agent_ids, "agenda": agenda, "design": design,
+            "notion_docs": bool(decision.get("notion_docs")), "run": _run}
+
+
+def run_notion_docs(instruction: str) -> str:
+    """노션 문서 작업 → 서기에이전트가 섹션별 편집안을 쓴다(`src/gui/notion_docs.py`). 노션에는 쓰지 않는다."""
+    from src.gui import notion_docs
+    from src.gui.health import check_notion, problems
+    from src.gui.listener import gui_listener
+
+    # 노션을 못 읽으면 편집안이 노션 본문 없이 나온다 — 시작 전에 사용자에게 알린다
+    for msg in problems({"ollama": {"ok": True}, "notion": check_notion()}):
+        gui_listener.emit("health.warning", text=msg)
+
+    return notion_docs.run(instruction, emit=lambda m: gui_listener.emit("meeting.notice", text=m))
 
 
 def _save_meeting_docs(

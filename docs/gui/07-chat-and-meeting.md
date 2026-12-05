@@ -43,7 +43,7 @@ GUI도 이 둘을 못 뚫는다. `POST /api/run/{crew}`는 crew 이름만 받고
 | 기존 자산 | 새 용도 |
 |-----------|---------|
 | `roster.load_roster()` | 라우터 프롬프트의 에이전트 카탈로그 + Agent 조립 재료 (동일 소스) |
-| `get_llm(FAST_MODEL)` (Tier 2 `gemma4:12b`) | 라우터 판정 |
+| `get_llm(DEFAULT_MODEL)` (Tier 2 `gemma4:12b`) | 라우터 판정 |
 | `gui_data/sessions/<run_id>.jsonl` | 속기록 원본 (무절단 — D8) |
 | `sync_meeting_notes.analyze_meeting_with_llm()` | 회의록 생성 |
 | `create_notion_child_page()` | 페이지 생성 + 부모 그룹화 |
@@ -76,6 +76,13 @@ GUI도 이 둘을 못 뚫는다. `POST /api/run/{crew}`는 crew 이름만 받고
          → 실행하지 않고 되묻는다
            "누구한테 시킬까요? [PM] [아키텍트] [FE 시니어] ..."
 ```
+
+**보완 (2026-12-06)** — 라우터 앞뒤에 코드 규칙 두 개를 더했다(`src/gui/dispatch.py`).
+
+- **노션 문서 작업**: `@docs`, 또는 지시에 "노션/notion"과 갱신 낱말(최신화, 반영, 수정, 편집, 정리 등)이 함께 있으면 LLM 라우터를 건너뛰고 서기에이전트 편집안 경로(`src/gui/notion_docs.py`)로 간다. 코드가 레포 사실 시트(`output/notion-repo-facts.md`)와 노션 `AI-orchestrator` 본문을 모으고(LLM 없음), 서기에이전트가 H2 섹션 하나와 사실 시트만 보고 연산을 쓴다. 결과는 `output/notion-update-draft.md`이고 노션에 쓰지 않는다. 배경: `DocumentationCrew`를 그대로 돌리면 12b 모델이 큰 파일 여러 개를 읽다가 기준 날짜와 사실을 지어냈다(2026-12-06 실행). 다른 @멘션이 있으면 멘션을 따른다. 배경: 12b 라우터가 "노션 문서 최신화"를 아키텍트 1인 작업이나 `notion-editor`+`codegen-developer` 회의로 보내 서기 관문을 빠뜨렸다.
+- **쓰기 권한 에이전트**: 라우터 판정에서 `WRITER_IDS`(`codegen-developer`)를 뺀다. 레포에 파일을 쓰는 에이전트는 `@멘션`으로만 부른다.
+- **환경 점검**: 서버 시작과 노션 문서 작업 전에 `src/gui/health.py`가 Ollama와 노션 연동의 페이지 접근을 확인하고, 문제를 채팅에 `health.warning`(점검 경고)으로 띄운다. 실행 중 노션 API 오류는 `notion.error`(노션 접근 오류)로 뜬다. 배경: 연동이 `AI-orchestrator` 페이지를 못 읽는 404가 로그에만 남아 사용자가 대응할 수 없었다.
+- **확인함 승인**: 노션에 쓰지 않는다. 대기 항목을 `output/_review/approved/`로 옮기고 초안은 남긴다(노션 작성 원칙: API 쓰기와 새 페이지 생성 금지).
 
 - **대화 맥락**: 최근 10턴을 프롬프트에 넣는다. CrewAI Memory / 벡터 DB 안 쓴다.
   "그거 다시 해줘"가 안 먹히기 시작하면 그때 올린다.
@@ -232,9 +239,9 @@ output/_review/<run_id>.json          ← 큐 파일만 run_id 유지 (내부용
   → output/_review/<run_id>.json 저장 (초안 경로 2개 참조)
   → WS: review.pending 이벤트
   → 메신저에 승인 카드
-       [미리보기] [노션 반영] [반려]
-  → 승인: create_notion_child_page ×2 (페이지 제목 = 파일명, doc_name() 동일 소스)
-          → json 삭제 (md는 남긴다 — 노션 장애 시 재시도 원본)
+       [미리보기] [승인 (초안 보관)] [반려]
+  → 승인: json을 output/_review/approved/로 옮긴다 (md는 남긴다). 노션에는 쓰지 않는다
+          (2026-12-06 변경 전에는 create_notion_child_page ×2로 페이지를 만들었다)
   → 반려: json 삭제 + md 삭제
 ```
 
@@ -302,9 +309,10 @@ sqlite(`gui_data/review.db`) 스킵. 파일 몇 개 안 쌓인다.
 
 ## 12. 검증
 
-### 자가검증 — `python tests/test_dispatch.py` (34 pass, 2026-12-06)
+### 자가검증 — `python tests/test_dispatch.py` (39 pass, 2026-12-06)
 
-LLM·노션 호출 없음. 라우터는 스텁, 확인함은 임시 디렉토리.
+LLM·노션·Ollama 서버 호출 없음. 라우터는 스텁, 확인함은 임시 디렉토리, 설치 모델 목록은 미리 채운다.
+로컬 전용 LLM 설정은 `python tests/test_llm.py`(7 pass)가 따로 검증한다.
 pytest를 붙이지 않았다 — 이 레포에 테스트 인프라가 없어서 의존성 한 줄을 위해 프레임워크를 들이지 않는다.
 
 | 검증 | 내용 |
@@ -314,6 +322,10 @@ pytest를 붙이지 않았다 — 이 레포에 테스트 인프라가 없어서
 | `mention` / `route_mention_skips_llm` | @멘션 추출, 멘션 있으면 LLM 호출 안 함(스텁이 raise) |
 | `route_llm` | 잡설 섞인 응답에서 JSON 추출 |
 | `route_filters` | 없는 id·서기 제외 |
+| `route_notion_docs` | 노션 문서 지시와 `@docs` → LLM 없이 서기 관문, 다른 멘션이 있거나 갱신 지시가 없으면 해당 없음 |
+| `route_llm_never_picks_writer` | 라우터가 고른 `codegen-developer`는 빠지고, `@멘션`이면 들어간다 |
+| `notion_docs_pipeline` | 사실 시트(코드 수집), 섹션마다 서기 호출, 편집안 형식(기준, 끝 세 목록), 노션을 못 읽으면 멈춤 |
+| `health_problems` / `notion_error_hook` | 점검 경고 문구(Ollama, 연동 404), 노션 API 오류가 훅으로 전달되고 `quiet` 점검은 전달하지 않음 |
 | `route_fallback_asks` | JSON 파싱 실패·빈 배열·LLM 예외 → 실행 안 하고 되묻기 |
 | `solo_is_not_meeting` | 1명 → Task 1개, 서기 없음 |
 | `meeting_appends_secretary` | 3명 → Agent 4·Task 4, 참석자 순서 유지, 서기 context 3개 |

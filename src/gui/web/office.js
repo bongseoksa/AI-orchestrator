@@ -32,6 +32,7 @@ const S = {
   errors: 0,
   queued: 0,
   busy: false,
+  progress: { state: 'idle', reason: '' },  // 서버 판정 (/api/status의 progress, src/gui/progress.py)
   reviews: new Map(),      // run_id → { run_id, agenda, docs, date }
   lastActive: null,        // 마지막으로 움직인 에이전트 — agent 없는 llm 이벤트의 귀속처
 };
@@ -376,7 +377,7 @@ function render(ev) {
       break;
 
     case 'router.decided': {
-      const m = /^\[(디자인 회의|회의|작업)\]\s*([\s\S]*)$/.exec(p.text || '');
+      const m = /^\[(디자인 회의|회의|작업|노션 편집안)\]\s*([\s\S]*)$/.exec(p.text || '');
       el = li('talk', ev, `m-router ${m ? (m[1] === '작업' ? 'task' : 'meeting') : 'ask'}`);
       el.innerHTML = m
         ? `${meta('배정', ev)}<p class="m-line"><span class="badge">${m[1]}</span>${esc(m[2])}</p>`
@@ -477,6 +478,13 @@ function render(ev) {
       el = li('talk', ev, 'm-sys m-interject');
       el.innerHTML = `<p class="m-line">${esc(p.text || '')}</p><time class="num">${clock(tsMs(ev))}</time>`;
       break;
+    // 환경 점검과 노션 접근 오류 — 사용자가 직접 대응해야 하는 문제 (src/gui/health.py)
+    case 'health.warning':
+    case 'notion.error':
+      el = li('error', ev, 'm-error');
+      el.innerHTML = meta(ev.type === 'health.warning' ? '점검 경고' : '노션 접근 오류', ev) + textBlock(p.text || p.error || '', 6);
+      if (Date.now() - tsMs(ev) < 60000) toast(ev.type === 'health.warning' ? '점검 경고가 있습니다. 채팅을 확인하세요.' : '노션 접근 오류가 있습니다.', 'error');
+      break;
     case 'meeting.notice':
       el = li('run', ev, 'm-sys');
       el.innerHTML = `<p class="m-line">${esc(p.text || '')}</p><time class="num">${clock(tsMs(ev))}</time>`;
@@ -504,7 +512,7 @@ function reviewCardHTML(item) {
     ${docs ? `<ul class="rc-docs">${docs}</ul>` : ''}
     <div class="rc-actions">
       <button type="button" data-review="preview">미리보기</button>
-      <button type="button" class="primary" data-review="approve">승인하고 노션에 올리기</button>
+      <button type="button" class="primary" data-review="approve">승인 (초안 보관)</button>
       <button type="button" class="danger" data-review="reject">반려</button>
     </div>
     <p class="rc-result" role="status"></p>
@@ -747,6 +755,11 @@ async function refreshStatus({ reconcile = false } = {}) {
   try { s = await getJSON('/api/status'); } catch (_) { return; }
   S.queued = s.queued || 0;
   S.busy = !!s.busy;
+  S.progress = s.progress || { state: s.busy ? 'waiting' : 'idle', reason: '' };
+  S.progressCrew = s.crew || '';
+  S.progressStart = s.started_at ? Date.parse(s.started_at.slice(0, 23)) : null;
+  S.progressAt = Date.now();
+  renderProgress();
   if (reconcile) {
     // 버퍼 밖에서 시작·종료된 실행을 서버 상태로 맞춘다
     if (s.busy && !S.run && s.crew) {
@@ -762,7 +775,27 @@ async function refreshStatus({ reconcile = false } = {}) {
   dirty.header = true;
   renderDirty();
   clearTimeout(statusTimer);
-  statusTimer = setTimeout(refreshStatus, S.busy || S.queued ? 5000 : 30000);
+  // 실행 중에는 진행 표시가 늦지 않게 자주 묻는다
+  statusTimer = setTimeout(refreshStatus, S.busy ? 2000 : S.queued ? 5000 : 30000);
+}
+
+// 중앙 상단 진행 표시. '진행중'은 서버가 실제 진행 증거를 본 경우(active)에만 쓴다.
+// 서버에 닿지 않거나 판정이 오래되면(PROGRESS_STALE_MS) 확인할 수 없으므로 숨긴다(연결 상태는 상단바와 배너가 알린다).
+const PROGRESS_STALE_MS = 8000;
+const PROGRESS_LABEL = { active: '진행중', waiting: '응답 대기', stalled: '멈춤' };
+function renderProgress() {
+  const el = $('progress-pop');
+  const st = S.progress?.state || 'idle';
+  const fresh = S.progressAt && Date.now() - S.progressAt < PROGRESS_STALE_MS;
+  if (st === 'idle' || conn.state !== 'open' || !fresh) { el.hidden = true; return; }
+  const prev = el.dataset.state;
+  el.hidden = false;
+  el.dataset.state = st;
+  $('pp-label').textContent = PROGRESS_LABEL[st] || st;
+  $('pp-crew').textContent = S.progressCrew || '';
+  $('pp-reason').textContent = st === 'active' ? '' : (S.progress.reason || '');
+  $('pp-time').textContent = S.progressStart && Number.isFinite(S.progressStart) ? dur((Date.now() - S.progressStart) / 1000) : '';
+  if (prev && prev !== st && st === 'stalled') announce(`멈춤: ${S.progress.reason || ''}`);
 }
 
 // ── 연결 ──
@@ -788,6 +821,7 @@ function setConn(state, detail = '') {
     if (state === 'retry' && prev === 'open') announce('실시간 연결이 끊겼습니다');
     if (state === 'open' && conn.attempt > 0) announce('다시 연결되었습니다');
   }
+  renderProgress();  // 연결이 열리면 이미 받아 둔 판정을 바로 보인다(다음 조회까지 기다리지 않는다)
 }
 
 function connect() {
@@ -950,13 +984,13 @@ async function onReviewAction(btn) {
   buttons.forEach(b => { b.disabled = true; });
   btn.setAttribute('aria-busy', 'true');
   const result = card.querySelector('.rc-result');
-  if (result) result.textContent = action === 'approve' ? '노션에 올리는 중' : '반려하는 중';
+  if (result) result.textContent = action === 'approve' ? '승인하는 중' : '반려하는 중';
   try {
     const data = await getJSON(`/api/review/${encodeURIComponent(runId)}/${action}`, { method: 'POST' });
     if (data.ok) {
       S.reviews.delete(runId);
-      markReviewDone(runId, action === 'approve' ? '승인했습니다. 노션에 올렸습니다.' : '반려했습니다. 초안을 지웠습니다.');
-      toast(action === 'approve' ? '승인했습니다. 노션에 올렸습니다.' : '반려했습니다.');
+      markReviewDone(runId, action === 'approve' ? '승인했습니다. 초안은 output/meetings/에 남고, 노션 반영은 브라우저 UI에서 합니다.' : '반려했습니다. 초안을 지웠습니다.');
+      toast(action === 'approve' ? '승인했습니다.' : '반려했습니다.');
     } else {
       const why = data.error || (data.results || []).filter(r => r.error).map(r => `${r.title}: ${r.error}`).join(', ') || '원인 미상';
       document.querySelectorAll(`.review-card[data-run-id="${CSS.escape(runId)}"] .rc-result`).forEach(r => { r.textContent = `처리하지 못했습니다. ${why}. 다시 시도할 수 있습니다.`; });
@@ -1384,6 +1418,7 @@ function wireSettings() {
 // 1초 시계 — 경과 시간, 멈춤 의심, 재연결 카운트다운
 function tick() {
   if (S.run || conn.state === 'retry') renderTitleBlock();
+  if (!$('progress-pop').hidden || conn.state !== 'open') renderProgress();
   if (conn.state === 'retry') updateRetryText();
 }
 

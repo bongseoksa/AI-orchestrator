@@ -25,6 +25,14 @@
 
 ## 3. 설치
 
+Python 3.13과 Ollama가 설치돼 있으면 아래 한 줄로 끝난다(재실행해도 안전하다). 하는 일은 아래 수동 단계와 같다.
+
+```bash
+./scripts/setup.sh           # 모델은 gemma4:12b만 받는다. 26b도 받으려면 --with-26b
+```
+
+수동으로 할 때:
+
 ```bash
 cd AI-orchestrator
 
@@ -41,18 +49,20 @@ cp .env.example .env
 # .env 파일에 NOTION_TOKEN 값 설정 (노션 도구 사용 시, 토큰 취급 규칙: CLAUDE.md "노션 작성 원칙")
 
 # Ollama 모델 다운로드 (최초 1회)
-ollama pull gemma4:26b        # Tier 1, 모든 Crew와 GUI 회의가 사용 (~15GB)
-ollama pull gemma4:12b        # Tier 2, 26b 미설치 시 대체 모델 + GUI 라우터 (~6.6GB)
+ollama pull gemma4:12b        # 기본 모델, 모든 Crew와 GUI가 사용 (~6.6GB)
+# ollama pull gemma4:26b      # 선택 (~15GB). 장비가 감당할 때만, ORCH_HIGH_PERF_MODEL=gemma4:26b로 실행
 ```
 
 > `git config core.hooksPath .githooks`를 실행하면 커밋 시 민감 파일(`.env`, 인증서, 모델 파일 등) 차단과 시크릿 패턴 스캔이 자동으로 돈다(`.githooks/pre-commit`).
 
-> `gemma4:26b`가 설치돼 있지 않으면 `get_llm`이 `gemma4:12b`로 대체하고 `[LLM fallback]`을 출력한다(`src/config/llm.py`). 품질을 위해 26b 설치를 권장한다.
+> Tier 1 슬롯(`HIGH_PERF_MODEL`)의 기본값은 `gemma4:12b`다. 셸 환경변수 `ORCH_HIGH_PERF_MODEL`로 바꾼다(예: `ORCH_HIGH_PERF_MODEL=gemma4:26b python main.py gui`). 지정한 모델이 설치돼 있지 않으면 `get_llm`이 `gemma4:12b`로 대체하고 `[LLM fallback]`을 출력한다(`src/config/llm.py`).
+
+> LLM 호출은 로컬 Ollama로만 간다. `get_llm`은 `ollama/` 모델만 받고, Ollama를 쓸 수 없으면 외부 API로 넘어가지 않고 `LocalLLMUnavailable`로 멈춘다(`src/config/llm.py`). CrewAI 텔레메트리와 트레이싱은 꺼 둔다(`src/__init__.py`).
 
 ## 4. 실행
 
 ```bash
-# 1. Ollama 서버 시작 (별도 터미널 또는 백그라운드)
+# 1. Ollama 서버 시작 (생략 가능: python main.py가 서버가 꺼져 있으면 `ollama serve`를 띄운다)
 ollama serve
 
 # 2. 가상환경 활성화
@@ -81,8 +91,9 @@ python main.py notion read <페이지>            # 읽기
 python main.py notion search <페이지> <키워드>  # 블록 검색
 python main.py notion-edit <페이지> "편집 지시"  # AI 편집안 작성 → output/notion-edit-result.md
 
-# 6. 자가검증 테스트 (LLM, 노션 호출 없음)
+# 6. 자가검증 테스트 (LLM, 노션, Ollama 서버 호출 없음)
 python tests/test_dispatch.py
+python tests/test_llm.py
 ```
 
 ### GUI 실행
@@ -90,16 +101,25 @@ python tests/test_dispatch.py
 `python main.py gui`는 FastAPI 서버(`src/gui/server.py`)를 띄우고 기본 브라우저로 `http://127.0.0.1:8765`를 연다. 주소와 포트는 코드에 고정돼 있다(`start_server`).
 
 - 화면에서 Crew 실행, 지시 채팅(@멘션 또는 라우터가 담당 에이전트 선택 → 라운드 회의, 디자인 회의), 확인함(승인 큐)을 쓴다.
+- 노션 문서를 고치거나 최신화하라는 지시(또는 `@docs`)는 라우터를 거치지 않고 서기에이전트에게 간다(`src/gui/notion_docs.py`). 코드가 레포 사실 시트(`output/notion-repo-facts.md`)와 노션 `AI-orchestrator` 본문을 모으고, 서기에이전트가 섹션별로 대조해 편집안(`output/notion-update-draft.md`)을 쓴다. 노션 반영은 브라우저 UI에서 한다.
+- 쓰기 권한 에이전트(`codegen-developer`)는 `@멘션`으로만 부른다. 라우터가 고르지 않는다.
+- 서버 시작 전에 Ollama를 점검한다. 꺼져 있으면 띄우고, 쓸 수 없으면 이유를 출력하고 멈춘다.
 - Crew와 회의는 한 번에 하나씩 순서대로 실행된다(`src/gui/runner.py`, 대기열에 쌓이고 거절하지 않음).
-- 확인함에서 승인하기 전에는 노션에 반영하지 않는다(`src/gui/review.py`).
+- 확인함의 승인은 회의 초안을 확정할 뿐 노션에 쓰지 않는다(`src/gui/review.py`). 노션 반영은 브라우저 UI에서 한다(CLAUDE.md "노션 작성 원칙").
+- 시작할 때와 노션 문서 작업 전에 환경을 점검한다(`src/gui/health.py`, `GET /api/health`). Ollama가 꺼져 있거나 노션 연동이 읽지 못하는 페이지가 있으면 채팅에 `점검 경고`로 뜬다. 작업 중 노션 API 오류는 `노션 접근 오류`로 뜬다.
 - 결과 위치: 회의록 `output/meetings/`, 확인함 `output/_review/`, 세션 이벤트 로그 `gui_data/sessions/`(모두 gitignored).
-- 라운드 회의 설정(선택, 셸 환경 변수로 준다. `.env`에서는 읽지 않는다, `src/gui/dispatch.py`):
+- 실행 설정(선택, 셸 환경 변수로 준다. `.env`에서는 읽지 않는다. 라운드 회의는 `src/gui/dispatch.py`, 모델과 호출 상한은 `src/config/llm.py`):
 
 | 변수 | 기본값 | 설명 |
 |------|--------|------|
 | `MEETING_MAX_ROUNDS` | `3` | 회의 라운드 상한 (1~3) |
 | `MEETING_PARALLEL` | `1` | 한 라운드 안의 동시 발언 수. `OLLAMA_NUM_PARALLEL`에 맞춰 올린다 |
 | `MEETING_TIME_LIMIT_SEC` | `2700` | 넘으면 다음 라운드를 열지 않고 최종 정리 |
+| `ORCH_HIGH_PERF_MODEL` | `gemma4:12b` | Tier 1 모델 (`src/config/llm.py`) |
+| `ORCH_MAX_TOKENS` | `4096` | LLM 호출 1건의 출력 토큰 상한 |
+| `ORCH_LLM_TIMEOUT_SEC` | `600` | LLM 호출 1건의 타임아웃 |
+| `ORCH_THINKING` | 꺼짐 | `1`이면 모델의 생각(reasoning) 단계를 켠다. 기본은 끈다(`reasoning_effort="none"`). 켜면 생각이 출력 상한을 다 써서 빈 응답이 나올 수 있다 |
+| `OLLAMA_CONTEXT_LENGTH` | `16384` | `main.py`나 `setup.sh`가 `ollama serve`를 띄울 때의 컨텍스트 길이. 이미 떠 있는 서버에는 적용되지 않는다 |
 
 ```bash
 # 예: 발언 2개씩 병렬
@@ -128,7 +148,9 @@ deactivate   # 가상환경 비활성화
 | `python main.py codegen <repo> "설명"` | 타 레포 코드 생성 (`web`, `server`, `orchestrator`) |
 | `python main.py notion list\|read\|search` | 노션 CLI 읽기, 검색 (`write`, `update`, `delete`, `insert`는 코드에 있지만 노션 편집에 쓰지 않음) |
 | `python main.py notion-edit <페이지> "지시"` | AI 노션 편집안 작성 (반영은 브라우저 UI) |
+| `./scripts/setup.sh [--light]` | 로컬 환경 준비 (훅, .venv, 의존성, .env, Ollama 서버, 모델) |
 | `python tests/test_dispatch.py` | GUI 디스패처 자가검증 |
+| `python tests/test_llm.py` | 로컬 전용 LLM 설정 자가검증 |
 | `bash scripts/sync-agents.sh` | 3개 레포의 `.claude/agents/` 배포 현황 확인 |
 | `ollama serve` / `ollama list` / `ollama pull <model>` / `ollama rm <model>` | Ollama 서버 시작, 모델 목록, 다운로드, 삭제 |
 
@@ -152,7 +174,7 @@ src/
     documentation/ review/ codegen/ notion_edit/
   gui/                # 에이전트 사무실 GUI (server, dispatch, runner, review, listener, bus, web/)
 scripts/              # 마일스톤 설계 스크립트(design_*.py 등), 동기화, 번역 유틸리티
-tests/                # test_dispatch.py (pytest 없이 직접 실행)
+tests/                # test_dispatch.py, test_llm.py (pytest 없이 직접 실행)
 docs/                 # 설계 문서 (gui/, meeting-notes/ 등)
 .claude/              # Claude Code 서브에이전트 7개, Stop 훅(노션 반영 점검)
 .githooks/            # pre-commit (민감 파일, 시크릿 차단)
@@ -170,8 +192,9 @@ Crew와 에이전트 매핑, 커스텀 도구 목록은 `CLAUDE.md`를 본다.
 
 | 상수 | 모델 | 타입 | 활성 | RAM | 속도 | Tool-call | 쓰는 곳 |
 |------|------|------|------|-----|------|-----------|---------|
-| `HIGH_PERF_MODEL` | `gemma4:26b` | MoE | 4B | ~15GB | ~70-80 t/s | ~90% | **Tier 1**: 11개 Crew 전부, GUI 회의 발언과 쟁점 정리, `scripts/design_*.py` 등 |
-| `DEFAULT_MODEL` | `gemma4:12b` | Dense | 12B | ~6.6GB | ~80-90 t/s | ~90% | **Tier 2**: 26b 미설치 시 대체, GUI 지시 라우터, `scripts/translate_content.py` |
+| `HIGH_PERF_MODEL` | `gemma4:12b` (기본) | Dense | 12B | ~6.6GB | ~80-90 t/s | ~90% | **Tier 1**: 11개 Crew 전부, GUI 회의 발언과 쟁점 정리, `scripts/design_*.py` 등. `ORCH_HIGH_PERF_MODEL`로 바꾼다 |
+| (선택) | `gemma4:26b` | MoE | 4B | ~15GB | ~70-80 t/s | ~90% | `ORCH_HIGH_PERF_MODEL=gemma4:26b`일 때 Tier 1 |
+| `DEFAULT_MODEL` | `gemma4:12b` | Dense | 12B | ~6.6GB | ~80-90 t/s | ~90% | **Tier 2**: Tier 1 모델 미설치 시 대체, GUI 지시 라우터, `scripts/translate_content.py` |
 | `FAST_MODEL` | `qwen3:8b` | Dense | 8B | ~5.2GB | ~120+ t/s | ~85% | 상수만 정의돼 있고 쓰는 곳 없음 |
 
 하드웨어 기준: Apple M4 Pro 48GB (273 GB/s 메모리 대역폭). 모든 모델 Apache 2.0.
@@ -198,6 +221,7 @@ Crew와 에이전트 매핑, 커스텀 도구 목록은 `CLAUDE.md`를 본다.
 
 - **Claude API 토큰 사용 불가**: 유료 LLM API 직접 호출 금지
 - CrewAI + Ollama = 완전 무료 (로컬 실행). GUI도 실행 중에 Ollama만 쓴다
+- "Failed to connect to OpenAI API" 오류는 Ollama 서버 연결 실패다. CrewAI가 Ollama를 OpenAI 호환 방식으로 부르기 때문이다. `ollama serve`(또는 `./scripts/setup.sh`)로 서버를 띄운다
 - Claude Code 서브에이전트(`.claude/agents/`)는 기존 구독 범위 내 사용 가능
 
 ## 10. 관련 문서
