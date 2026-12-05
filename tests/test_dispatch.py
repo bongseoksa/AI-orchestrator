@@ -1,6 +1,7 @@
 """지시 채팅 디스패처 자가검증 — 실행: python tests/test_dispatch.py
 
 LLM 호출 없음(라우터는 스텁). 노션 호출 없음(확인함은 파일만).
+Ollama 서버 없이 돈다: 설치 모델 목록을 미리 채워 get_llm()의 서버 점검을 건너뛴다.
 """
 
 import json
@@ -10,8 +11,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from src.config import llm as L
 from src.gui import dispatch as D
 from src.gui import review as R
+
+L._fetch_models = lambda timeout=5: {"gemma4:12b"}  # 서버 조회 없이 Agent를 만든다
 
 PASS = []
 
@@ -94,7 +98,30 @@ def t_route_fallback_asks():
     assert D.route("음", llm_call=boom)["ask"]
 
 
-DESIGN_ORDER = ["frontend-senior", "product-manager", "project-manager", "backend-senior", "qa-engineer"]
+def t_route_notion_docs():
+    # 노션 문서 작업은 LLM 없이 서기 관문(DocumentationCrew)으로 간다
+    def boom(_):
+        raise AssertionError("노션 문서 작업은 LLM 라우터를 거치면 안 된다")
+    for text in ("현재 레포 코드레벨 확인해서 노션 문서 최신화 해줘.\n규칙문서 반드시 꼼꼼히 확인해서 준수해야돼.",
+                 "Notion 페이지 반영해줘", "@docs 오케스트레이터 문서 점검"):
+        r = D.route(text, llm_call=boom)
+        assert r.get("notion_docs") is True and r["agents"] == [D.SECRETARY_ID], (text, r)
+        assert "@" not in r["agenda"] and "\n" not in r["agenda"]
+    # 다른 @멘션이 있으면 멘션을 따른다. 노션 낱말만 있고 갱신 지시가 없으면 라우터로 간다
+    assert not D.route("@qa-engineer 노션 체크리스트 수정안 검토", llm_call=boom).get("notion_docs")
+    stub = lambda _: json.dumps({"agents": ["product-manager"], "agenda": "노션 구조 질문"})
+    assert not D.route("노션 구조가 뭐야?", llm_call=stub).get("notion_docs")
+
+
+
+def t_route_llm_never_picks_writer():
+    # 쓰기 권한 에이전트는 @멘션으로만 — 라우터가 골라도 빠진다
+    stub = lambda _: json.dumps({"agents": ["codegen-developer", "fullstack-architect"], "agenda": "x"})
+    assert D.route("구조 설명해줘", llm_call=stub)["agents"] == ["fullstack-architect"]
+    assert D.route("@codegen-developer 스크립트 생성", llm_call=None)["agents"] == ["codegen-developer"]
+
+
+DESIGN_ORDER = ["frontend-senior","product-manager", "project-manager", "backend-senior", "qa-engineer"]
 
 
 def t_route_design_mention():
@@ -404,10 +431,85 @@ def t_review_roundtrip():
 
         assert R.reject("run1")["ok"] is True
         assert R.pending() == [] and not f.exists(), "반려는 초안 md도 지운다"
+
+        # 승인은 노션에 쓰지 않는다: 대기 항목을 approved/로 옮기고 초안은 남긴다
+        f.write_text("본문", encoding="utf-8")
+        R.enqueue("run2", "테스트", "2026-08-07",
+                  [{"kind": "회의록", "title": f.stem, "path": str(f)}])
+        import src.tools.notion_tools as NT
+        orig_create = NT.create_notion_child_page
+        NT.create_notion_child_page = None  # 호출되면 실패한다
+        try:
+            assert R.approve("run2")["ok"] is True
+        finally:
+            NT.create_notion_child_page = orig_create
+        assert R.pending() == [] and f.exists() and (tmp / "approved" / "run2.json").exists()
     finally:
         R.REVIEW_DIR = orig
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(doc_dir, ignore_errors=True)
+
+
+def t_notion_docs_pipeline():
+    # 사실 시트는 코드에서 만든다(LLM 없음). 섹션별로 서기에게 묻고 편집안 형식으로 모은다
+    from src.gui import notion_docs as N
+    facts = N.repo_facts("2026-12-06")
+    assert "gemma4:12b" in facts and "setup.sh" in facts and "2026-12-06" in facts
+    page = "# AI-orchestrator\n소개\n## 프로젝트 개요\n| LLM | gemma4:26b(Tier 1) |\n## 온보딩\n내용"
+    asked = []
+    def speak(prompt):
+        asked.append(prompt)
+        return "### 변경 1: CELL — 모델\n- 현재 내용: gemma4:26b(Tier 1)\n- 바꿀 내용: gemma4:12b" if "프로젝트 개요" in prompt else "변경 없음 — 맞음"
+    orig = (N.DRAFT_PATH, N.FACTS_PATH)
+    tmp = N.ROOT / "output" / "_notion_docs_test"
+    N.DRAFT_PATH, N.FACTS_PATH = tmp / "draft.md", tmp / "facts.md"
+    try:
+        msg = N.run("x", speak=speak, read_page=lambda _p: page)
+        draft = N.DRAFT_PATH.read_text(encoding="utf-8")
+    finally:
+        N.DRAFT_PATH, N.FACTS_PATH = orig
+        shutil.rmtree(tmp, ignore_errors=True)
+    assert len(asked) == 3, "머리말, 프로젝트 개요, 온보딩 섹션마다 한 번"
+    assert all("레포 사실 시트" in p and "노션 작성 원칙 요약" in p for p in asked)
+    assert "변경 1건" in msg
+    for head in ("## 바꾸지 않기로 한 항목", "## 사용자 결정 필요", "## 노션 밖 메모", "기준: "):
+        assert head in draft, head
+    try:
+        N.run("x", speak=speak, read_page=lambda _p: "Notion API 404: ...")
+    except RuntimeError as e:
+        assert "읽지 못했습니다" in str(e)
+    else:
+        raise AssertionError("노션을 못 읽으면 멈춰야 한다")
+
+
+# ── 6. 환경 점검 문구와 노션 오류 훅 (사용자가 알아야 대응할 수 있다) ──
+
+def t_health_problems():
+    from src.gui.health import problems
+    h = {"ollama": {"ok": False, "error": "서버 없음"},
+         "notion": {"ok": False, "token": True, "pages": [
+             {"names": ["AI-orchestrator"], "ok": False, "error": "연동에 공유되지 않음(404)"},
+             {"names": ["기획서"], "ok": True, "error": None}]}}
+    msgs = problems(h)
+    assert any("로컬 LLM" in m for m in msgs), msgs
+    assert any("AI-orchestrator" in m and "연결" in m for m in msgs), msgs
+    assert not any("기획서" in m for m in msgs)
+    assert problems({"ollama": {"ok": True}, "notion": {"ok": True, "pages": []}}) == []
+
+
+def t_notion_error_hook():
+    import src.tools.notion_tools as NT
+    got = []
+    NT.ERROR_HOOKS.append(got.append)
+    orig = NT._get_token
+    NT._get_token = lambda: ""
+    try:
+        assert "error" in NT._api_request("GET", "/pages/x")
+        assert "error" in NT._api_request("GET", "/pages/x", quiet=True)
+    finally:
+        NT._get_token = orig
+        NT.ERROR_HOOKS.remove(got.append)
+    assert len(got) == 1 and "NOTION_TOKEN" in got[0], got
 
 
 if __name__ == "__main__":

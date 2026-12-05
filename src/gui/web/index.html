@@ -48,6 +48,15 @@
   <div id="error-flash" aria-hidden="true"></div>
 </header>
 
+<!-- 진행 표시 — 서버가 실제 진행 증거(모델 토큰, 도구 실행)를 볼 때만 '진행중' (src/gui/progress.py) -->
+<div id="progress-pop" role="status" aria-live="polite" hidden>
+  <span class="pp-spin" aria-hidden="true"></span>
+  <b id="pp-label"></b>
+  <span id="pp-crew"></span>
+  <span id="pp-time" class="num"></span>
+  <span id="pp-reason"></span>
+</div>
+
 <main id="layout">
   <section id="office" aria-label="사무실">
     <div id="floor-wrap">

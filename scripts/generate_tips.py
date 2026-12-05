@@ -1,4 +1,4 @@
-"""M6: Default Tip 생성 — gemma4:26b (Tier 1) 로컬 모델로 면접 팁 생성
+"""M6: Default Tip 생성 — Tier 1 슬롯(`HIGH_PERF_MODEL`, 기본 gemma4:12b) 로컬 모델로 면접 팁 생성
 
 Supabase nodes 테이블의 default_tip을 실질적인 면접 팁으로 업그레이드한다.
 현재 "핵심 키워드: X, Y, Z" 수준 → "면접에서 이렇게 답하세요" 수준으로 개선.
@@ -19,7 +19,7 @@ import urllib.request
 SUPABASE_URL = ""
 SUPABASE_KEY = ""
 OLLAMA_URL = "http://localhost:11434"
-MODEL = "gemma4:26b"
+MODEL = (os.environ.get("ORCH_HIGH_PERF_MODEL") or "gemma4:12b").removeprefix("ollama/")  # src/config/llm.py HIGH_PERF_MODEL과 같은 규칙
 
 
 def load_env():

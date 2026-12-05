@@ -29,11 +29,13 @@ from crewai.events import (
     ToolUsageStartedEvent,
     ToolUsageFinishedEvent,
     ToolUsageErrorEvent,
+    LLMCallStartedEvent,
     LLMCallCompletedEvent,
     LLMCallFailedEvent,
 )
 
 from src.gui.events import OfficeEvent, OfficePayload
+from src.gui.progress import tracker
 
 SESSIONS_DIR = Path(__file__).resolve().parent.parent.parent / "gui_data" / "sessions"
 
@@ -50,6 +52,12 @@ def _agent_label(event: Any) -> str | None:
     if agent and hasattr(agent, "role"):
         return agent.role
     return None
+
+
+def _tool_key(event: Any) -> str:
+    """도구 시작·끝을 짝짓는 키 (progress.tracker용)."""
+    who = getattr(event, "agent_key", None) or _agent_label(event) or ""
+    return f"{who}:{getattr(event, 'tool_name', '')}"
 
 
 def _task_label(event: Any) -> str | None:
@@ -249,6 +257,7 @@ class GUIEventListener(BaseEventListener):
 
         @crewai_event_bus.on(ToolUsageStartedEvent)
         def on_tool_start(source: Any, event: ToolUsageStartedEvent) -> None:
+            tracker.tool_started(_tool_key(event))
             self._emit(self._make(
                 "tool.started",
                 agent=_agent_label(event),
@@ -258,6 +267,7 @@ class GUIEventListener(BaseEventListener):
 
         @crewai_event_bus.on(ToolUsageFinishedEvent)
         def on_tool_done(source: Any, event: ToolUsageFinishedEvent) -> None:
+            tracker.tool_ended(_tool_key(event))
             output = str(event.output) if event.output else ""
             self._emit(self._make(
                 "tool.finished",
@@ -272,6 +282,7 @@ class GUIEventListener(BaseEventListener):
 
         @crewai_event_bus.on(ToolUsageErrorEvent)
         def on_tool_error(source: Any, event: ToolUsageErrorEvent) -> None:
+            tracker.tool_ended(_tool_key(event))
             self._emit(self._make(
                 "tool.error",
                 agent=_agent_label(event),
@@ -280,9 +291,17 @@ class GUIEventListener(BaseEventListener):
             ))
 
         # ── LLM ──
+        # 호출 시작은 화면에 내보내지 않는다. 진행 판정(progress.tracker)에만 쓴다.
+        # 응답 조각 신호는 CrewAI 이벤트가 아니라 src/config/llm.py의 ACTIVITY_HOOKS로 받는다(생각 단계 포함).
+
+        @crewai_event_bus.on(LLMCallStartedEvent)
+        def on_llm_start(source: Any, event: LLMCallStartedEvent) -> None:
+            tracker.llm_started(event.call_id)
+
 
         @crewai_event_bus.on(LLMCallCompletedEvent)
         def on_llm_done(source: Any, event: LLMCallCompletedEvent) -> None:
+            tracker.llm_ended(event.call_id)
             usage = event.usage or {}
             # agent를 채워야 프론트가 에이전트별 토큰을 셀 수 있다. 이벤트에 정보가 없으면 None.
             self._emit(self._make(
@@ -299,6 +318,7 @@ class GUIEventListener(BaseEventListener):
 
         @crewai_event_bus.on(LLMCallFailedEvent)
         def on_llm_fail(source: Any, event: LLMCallFailedEvent) -> None:
+            tracker.llm_ended(event.call_id)
             self._emit(self._make(
                 "llm.failed",
                 agent=_agent_label(event),

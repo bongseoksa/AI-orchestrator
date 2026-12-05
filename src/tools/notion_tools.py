@@ -33,6 +33,22 @@ def _load_page_id_map() -> dict[str, str]:
 
 PAGE_ID_MAP: dict[str, str] = _load_page_id_map()
 
+# API 오류를 바깥(GUI)에 알리는 훅. 사용자가 알아야 대응할 수 있다(예: 페이지가 연동에 공유되지 않음).
+# 훅은 오류 문장 하나를 받는다. 훅 예외는 도구 실행을 멈추지 않는다.
+ERROR_HOOKS: list = []
+
+
+def _report(path: str, msg: str) -> str:
+    text = f"{msg} (요청: {path})"
+    if "404" in msg and ("/pages/" in path or "/blocks/" in path):
+        text += " — 노션에서 해당 페이지를 연동에 연결했는지 확인하세요(••• → 더 보기 → 연결)"
+    for hook in ERROR_HOOKS:
+        try:
+            hook(text)
+        except Exception:
+            pass
+    return msg
+
 
 def _get_token() -> str:
     """환경변수 또는 .env에서 NOTION_TOKEN을 가져온다."""
@@ -48,12 +64,15 @@ def _get_token() -> str:
 
 
 def _api_request(
-    method: str, path: str, body: dict | None = None
+    method: str, path: str, body: dict | None = None, quiet: bool = False
 ) -> dict:
-    """Notion API에 요청을 보낸다."""
+    """Notion API에 요청을 보낸다. 오류는 {"error": ...}로 돌려주고, quiet가 아니면 ERROR_HOOKS에 알린다."""
+    def fail(msg: str) -> dict:
+        return {"error": msg if quiet else _report(path, msg)}
+
     token = _get_token()
     if not token:
-        return {"error": "NOTION_TOKEN이 설정되지 않았습니다. .env 파일에 NOTION_TOKEN=<token>을 추가하세요."}
+        return fail("NOTION_TOKEN이 설정되지 않았습니다. .env 파일에 NOTION_TOKEN=<token>을 추가하세요.")
 
     url = f"{NOTION_API_BASE}{path}"
     data = json.dumps(body).encode() if body else None
@@ -66,9 +85,9 @@ def _api_request(
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         error_body = e.read().decode() if e.readable() else str(e)
-        return {"error": f"Notion API {e.code}: {error_body[:500]}"}
+        return fail(f"Notion API {e.code}: {error_body[:500]}")
     except Exception as e:
-        return {"error": str(e)}
+        return fail(str(e))
 
 
 def _resolve_page_id(page_name_or_id: str) -> str | None:

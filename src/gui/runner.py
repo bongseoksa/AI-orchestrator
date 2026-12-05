@@ -9,6 +9,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Callable
 
+from src.gui.progress import tracker
+
 
 class RunStatus(str, Enum):
     PENDING = "pending"
@@ -62,6 +64,7 @@ class CrewRunner:
             with self._lock:
                 self._pending -= 1
                 self._current = session  # 큐에서 꺼내진 시점이 곧 current
+            tracker.reset()  # 진행 판정은 이 실행의 신호만 본다
             session.status = RunStatus.RUNNING
             session.started_at = datetime.now()
             try:

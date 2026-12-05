@@ -18,8 +18,7 @@ edit_notion:
          편집 지시에 가장 부합하는 블록을 선택한다.
        - 검색 결과가 없으면 다른 키워드로 재검색한다.
     3. 편집 지시를 아래 [출력 형식]의 연산으로 나눠 편집안을 쓴다.
-       append_to_notion_page, update_notion_block, delete_notion_block,
-       insert_after_notion_block 같은 노션 쓰기 도구는 호출하지 않는다.
+       노션 쓰기 도구는 연결돼 있지 않다. 노션 반영은 브라우저 UI에서 한다.
     4. 편집안의 각 연산이 가리키는 블록과 현재 내용을 1, 2단계에서 읽은 내용과 다시 대조한다.
 
     [판단 규칙]

@@ -2,6 +2,7 @@
 
 import sys
 
+from src.config.llm import LocalLLMUnavailable
 from src.config.crew_logger import crew_logger  # noqa: F401 — 이벤트 버스 자동 등록
 from src.gui.listener import gui_listener  # noqa: F401 — GUI 이벤트 리스너 자동 등록
 
@@ -93,7 +94,8 @@ def run_data():
 
 def run_documentation():
     """서기관리 (문서 감사 + CHANGELOG + 노션 초안) 실행"""
-    inputs = {"topic": "AI Interview 프로젝트 전체 문서"}
+    from datetime import date
+    inputs = {"topic": f"AI Interview 프로젝트 전체 문서 (오늘 날짜 {date.today():%Y-%m-%d}, 편집안 기준 시점에 쓴다)"}
     result = DocumentationCrew().crew().kickoff(inputs=inputs)
     print("\n=== 문서 감사 + 노션 초안 완료 ===")
     print("노션 초안: output/notion-update-draft.md")
@@ -236,14 +238,17 @@ def run_notion_edit():
         "edit_instruction": instruction,
     }
     result = NotionEditCrew().crew().kickoff(inputs=inputs)
-    print("\n=== 노션 편집 완료 ===")
+    print("\n=== 노션 편집안 작성 완료 (반영은 브라우저 UI) ===")
     print(result)
     return result
 
 
 def run_gui():
-    """에이전트 사무실 GUI 실행"""
+    """에이전트 사무실 GUI 실행. 시작 전에 로컬 Ollama를 점검한다(꺼져 있으면 띄운다)"""
+    from src.config.llm import ensure_ollama
     from src.gui.server import start_server
+    models = ensure_ollama()
+    print(f"  [LLM] 로컬 Ollama 모델: {', '.join(sorted(models))}")
     start_server()
 
 
@@ -289,7 +294,11 @@ def main():
     cmd = sys.argv[1]
     desc, func = COMMANDS[cmd]
     print(f"\n{desc} 시작...")
-    func()
+    try:
+        func()
+    except LocalLLMUnavailable as e:  # 외부 API로 대체하지 않고 이유를 알리고 멈춘다
+        print(f"\n[로컬 LLM 사용 불가] {e}", file=sys.stderr)
+        sys.exit(2)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -26,8 +28,43 @@ app = FastAPI(title="AI Interview Office", docs_url=None, redoc_url=None)
 async def _bind_bus() -> None:
     """uvicorn이 만든 이벤트 루프에 bus를 바인딩 + 리스너 연결."""
     from src.gui.listener import gui_listener
+    from src.tools import notion_tools
     event_bus.bind_loop(asyncio.get_running_loop())
     gui_listener._broadcast = event_bus.broadcast_threadsafe
+    notion_tools.ERROR_HOOKS.append(_notion_error)
+    threading.Thread(target=announce_health, name="health", daemon=True).start()
+
+
+# ── 환경 점검 — 사용자가 알아야 대응할 수 있는 문제를 채팅에 띄운다 ──
+
+_last_notion_error: dict[str, float] = {}
+
+
+def _notion_error(msg: str) -> None:
+    """노션 API 오류 → 채팅 경고. 같은 문장은 60초에 한 번만."""
+    now = time.monotonic()
+    if now - _last_notion_error.get(msg, -1e9) < 60:
+        return
+    _last_notion_error[msg] = now
+    _emit("notion.error", text=msg)
+
+
+def announce_health() -> list[str]:
+    """Ollama와 노션 연동을 점검해 문제마다 health.warning을 보낸다. 반환: 경고 문장 목록."""
+    from src.gui.health import check_all, problems
+
+    found = problems(check_all())
+    for msg in found:
+        _emit("health.warning", text=msg)
+    return found
+
+
+@app.get("/api/health")
+def get_health() -> dict[str, Any]:
+    from src.gui.health import check_all, problems
+
+    h = check_all()
+    return {**h, "problems": problems(h)}
 
 
 # ── REST ──
@@ -52,11 +89,15 @@ def get_crews() -> list[dict[str, str]]:
 
 @app.get("/api/status")
 def get_status() -> dict[str, Any]:
+    from src.gui.progress import tracker
+
     s = crew_runner.current
+    progress = tracker.snapshot(crew_runner.is_busy)  # '진행중' 표시의 근거 (src/gui/progress.py)
     if s is None:
-        return {"busy": False, "queued": crew_runner.queued}
+        return {"busy": False, "queued": crew_runner.queued, "progress": progress}
     return {
         "busy": crew_runner.is_busy,
+        "progress": progress,
         "queued": crew_runner.queued,
         "crew": s.crew,
         "status": s.status.value,
@@ -106,7 +147,8 @@ def post_message(text: str = Body(..., embed=True)) -> dict[str, Any]:
         _emit("router.decided", text=d["ask"])
         return {"ask": d["ask"]}
 
-    mode = "디자인 회의" if d.get("design") else ("회의" if len(d["agents"]) >= 2 else "작업")
+    mode = ("노션 편집안" if d.get("notion_docs") else
+            "디자인 회의" if d.get("design") else ("회의" if len(d["agents"]) >= 2 else "작업"))
     _emit("router.decided", run_id=d["run_id"],
           text=f"[{mode}] {d['agenda']} — {', '.join(d['agents'])}")
     crew_runner.run(d["agenda"], d["run"], run_id=d["run_id"])

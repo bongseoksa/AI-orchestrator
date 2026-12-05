@@ -14,7 +14,7 @@
 ## AI 모델 & 에이전트 프레임워크
 
 - **프레임워크**: CrewAI 1.15.x (`requirements.txt`: `>=1.15.0,<2.0.0`, MIT, self-hosted, 무료)
-- **LLM**: Ollama 로컬 모델 (Tier 1: Gemma 4 26B 개발용 고정, Tier 2: Gemma 4 12B)
+- **LLM**: Ollama 로컬 모델. 기본은 두 Tier 모두 Gemma 4 12B(`gemma4:12b`). 26B는 장비가 감당할 때 `ORCH_HIGH_PERF_MODEL=gemma4:26b`로 Tier 1에만 쓴다
 - **GUI**: FastAPI + uvicorn (`127.0.0.1:8765` 고정)
 - **Python**: 3.13 (.venv 가상환경)
 - **의존성**: `requirements.txt` (crewai, fastapi, uvicorn)
@@ -25,19 +25,27 @@
 
 | Tier | `src/config/llm.py` 상수 | 모델 | RAM | 속도 | 쓰는 곳 |
 |------|------|------|-----|------|------|
-| **Tier 1 (고성능)** | `HIGH_PERF_MODEL` | `gemma4:26b` MoE | ~15GB | ~70-80 t/s | 11개 Crew 전부, GUI 회의 발언과 쟁점 정리, `scripts/design_*.py` 등 |
-| **Tier 2 (경량)** | `DEFAULT_MODEL` | `gemma4:12b` Dense | ~6.6GB | ~80-90 t/s | 26b 미설치 시 대체, GUI 지시 라우터, `scripts/translate_content.py` |
+| **Tier 1 (고성능)** | `HIGH_PERF_MODEL` | `gemma4:12b` Dense (기본). `ORCH_HIGH_PERF_MODEL`로 바꿈, 예: `gemma4:26b` MoE ~15GB | ~6.6GB | ~80-90 t/s | 11개 Crew 전부, GUI 회의 발언과 쟁점 정리, `scripts/design_*.py`, `scripts/generate_tips.py` 등 |
+| **Tier 2 (경량)** | `DEFAULT_MODEL` | `gemma4:12b` Dense | ~6.6GB | ~80-90 t/s | Tier 1 모델 미설치 시 대체, GUI 지시 라우터, `scripts/translate_content.py` |
 
-- **Tier 1**: 품질 최우선, 응답 지연 허용. 모든 개발용 Crew에 적용
+- **Tier 1**: 품질 최우선, 응답 지연 허용. 모든 개발용 Crew에 적용. 개발 장비에서는 26b를 쓰지 않으므로 기본값이 12b다(2026-12-06 사용자 결정)
 - **Tier 2**: 속도 우선. 유저 대면 콘텐츠, 빠른 판단에 적용
 - `get_llm()`은 요청 모델이 Ollama에 없으면 `gemma4:12b`로 대체한다(`[LLM fallback]` 출력)
+- **로컬 전용 강제** (`src/config/llm.py`, `src/__init__.py`):
+  - `get_llm()`은 `ollama/` 모델만 받고, `provider="ollama"`, `base_url=http://localhost:11434`, `api_key="ollama"`를 명시한다. `OPENAI_API_KEY` 같은 환경변수가 있어도 외부로 가지 않는다
+  - `ensure_ollama()`가 `get_llm()` 때마다 서버를 점검하고, 꺼져 있으면 `ollama serve`를 띄운다(`OLLAMA_CONTEXT_LENGTH` 기본 16384, 로그 `logs/ollama-serve.log`). 그래도 안 되거나 쓸 모델이 없으면 `LocalLLMUnavailable`로 멈춘다. 외부 LLM으로 대체하지 않는다
+  - 응답은 스트리밍(`stream=True`)으로 받고, `ActivityInterceptor`가 Ollama 응답 조각이 들어올 때마다 `ACTIVITY_HOOKS`를 부른다(생각 단계 포함). GUI 상단 진행 표시가 이 신호로 '진행중'을 판정한다(`src/gui/progress.py`)
+  - 호출 1건 상한: `max_tokens` 4096, 타임아웃 600초. 로컬 모델이 같은 말을 끝없이 이어 쓰는 것을 막는다(셸 환경변수 `ORCH_MAX_TOKENS`, `ORCH_LLM_TIMEOUT_SEC`)
+  - 모델의 생각(reasoning) 단계는 끈다(`reasoning_effort="none"`). 켜 두면 생각이 `max_tokens`를 다 써서 "The provider returned no content"로 끝난다. 켜려면 `ORCH_THINKING=1`
+  - CrewAI 텔레메트리, 트레이싱, 버전 확인은 `src` import 시점에 끈다
+  - CrewAI는 Ollama를 OpenAI 호환 클라이언트(`/v1`)로 부른다. 그래서 Ollama 서버가 꺼져 있으면 오류가 "Failed to connect to OpenAI API"로 찍힌다. 실제 OpenAI 호출은 아니다
 - `FAST_MODEL`(`qwen3:8b`)은 상수만 있고 쓰는 곳이 없다. `qwen3.5:35b-a3b`, `qwen3:14b`는 비교표에만 있는 후보다
 - 모델 비교표, 선정 근거 상세: `ONBOARDING.md` 참조
 
 ## 비용 제약
 
 - **Claude API 토큰 사용 불가** — 이 레포에서는 유료 LLM API를 직접 호출하지 않는다
-- 자율 에이전트 실행 시 Ollama 로컬 모델만 사용
+- 자율 에이전트 실행 시 Ollama 로컬 모델만 사용. GUI 런타임(라우팅, 회의, 정리)에도 Claude를 넣지 않는다
 - Claude Code 서브에이전트(.claude/agents/)는 사용 가능 (기존 구독 활용)
 
 ## 디렉토리 구조
@@ -48,18 +56,21 @@ config/
   notion_pages.json   # 노션 페이지 이름 ↔ ID 매핑 (유일한 원본)
 src/
   config/
-    llm.py            # Ollama LLM 설정 (2-Tier: 26B 고성능 / 12B 경량)
+    llm.py            # Ollama LLM 설정 (로컬 전용 가드, 2-Tier 슬롯: 기본 둘 다 12B, ORCH_HIGH_PERF_MODEL로 Tier 1 변경)
     crew_logger.py    # Crew 실행 로거 (BaseEventListener 기반, logs/)
   tools/
-    file_tools.py     # 파일 조작 도구 (크로스 레포 읽기/쓰기, 경로 안전성 검증)
+    file_tools.py     # 파일 조작 도구 (크로스 레포 읽기/쓰기, 경로 안전성 검증). 상대경로는 이 레포 루트, 없으면 레포 상위 폴더 기준
     notion_tools.py   # Notion REST API 도구 (읽기/쓰기/검색/수정/삭제/삽입)
   gui/
     events.py         # OfficeEvent — 이벤트 단일 포맷
     bus.py            # WebSocket fan-out
     listener.py       # CrewAI 이벤트 캡처 (콘솔 + JSONL(gui_data/sessions/) + WS)
     runner.py         # 순차 실행 큐 (ThreadPoolExecutor(1), 거절 없음)
-    dispatch.py       # 지시 채팅 — 라우터 + 라운드 회의(최대 3라운드) + 디자인 회의 패널 + doc_name/trim
-    review.py         # 확인함 — 파일 기반 승인 큐 (output/_review/, 노션 반영은 승인 후)
+    dispatch.py       # 지시 채팅 — 라우터 + 라운드 회의(최대 3라운드) + 디자인 회의 패널 + 노션 문서 작업 + doc_name/trim
+    notion_docs.py    # 노션 문서 작업 — 코드가 레포 사실 시트와 노션 `AI-orchestrator` 본문을 모으고, 서기에이전트(로컬 모델)가 H2 섹션별로 편집안을 쓴다
+    review.py         # 확인함 — 파일 기반 승인 큐 (output/_review/). 승인은 초안 확정만 하고 노션에 쓰지 않는다
+    progress.py       # 진행 판정 — 상단 '진행중' 표시의 근거. Ollama 응답 조각, 도구 실행이 있을 때만 진행중 (`/api/status`의 progress)
+    health.py         # 환경 점검 — Ollama, 노션 연동 페이지 접근. 문제는 GUI 채팅에 `health.warning`으로 띄운다 (`/api/health`)
     server.py         # FastAPI (REST + WS + 정적), start_server() 127.0.0.1:8765
     roster.py         # 에이전트 로스터
     web/              # SPA (index.html, office.js, office.css, floor.js, pixel.js)
@@ -76,8 +87,8 @@ src/
     codegen/          # 코드 생성 — 설계 문서 기반 타 레포 코드 생성
     notion_edit/      # AI 노션 편집안 — 키워드 검색 + AI 검증으로 블록 단위 편집안 작성
     (각 Crew: config/agents.yaml + config/tasks.yaml + crew.py)
-scripts/              # 마일스톤 설계 스크립트(design_*.py 등), 동기화, 번역 유틸리티
-tests/                # test_dispatch.py — GUI 디스패처 자가검증 (pytest 없음, 직접 실행)
+scripts/              # setup.sh(로컬 환경 준비), 마일스톤 설계 스크립트(design_*.py 등), 동기화, 번역 유틸리티
+tests/                # test_dispatch.py(GUI 디스패처), test_llm.py(로컬 전용 LLM), test_progress.py(진행 판정) 자가검증 (pytest 없음, 직접 실행)
 docs/                 # 설계 문서 (gui/: GUI 설계 01~08, meeting-notes/)
 .claude/agents/       # 이 레포에서 사용하는 Claude Code 서브에이전트
 .claude/settings.json # Claude Code 프로젝트 설정 (Stop 훅: 레포 변경 시 노션 반영 점검)
@@ -94,15 +105,19 @@ gui_data/             # GUI 세션 이벤트 로그 (gitignored)
 ## 실행 명령어
 
 ```bash
+./scripts/setup.sh           # 최초 1회(재실행 안전): 훅, .venv, 의존성, .env, Ollama 서버, gemma4:12b. --with-26b는 26b도 받는다
 source .venv/bin/activate
 python main.py               # 명령어 목록
 
 # === 에이전트 사무실 GUI ===
-python main.py gui           # http://127.0.0.1:8765 (브라우저 자동 열림, 종료 Ctrl+C)
+python main.py gui           # http://127.0.0.1:8765 (브라우저 자동 열림, 종료 Ctrl+C). 시작 전에 Ollama 점검/기동
+# 지시 채팅: "노션 ... 최신화/반영/수정" 같은 노션 문서 지시나 `@docs`는 서기에이전트가 편집안만 만든다(output/notion-update-draft.md, 사실 시트 output/notion-repo-facts.md)
 # 라운드 회의 설정(선택, 셸 환경변수): MEETING_MAX_ROUNDS, MEETING_PARALLEL, MEETING_TIME_LIMIT_SEC (.env.example 참고)
 
 # === 테스트 (LLM, 노션 호출 없음) ===
 python tests/test_dispatch.py
+python tests/test_llm.py
+python tests/test_progress.py
 
 # === 설계 Crew (Ollama 로컬 모델) ===
 python main.py research      # Phase 1: 시장 조사
@@ -173,7 +188,7 @@ python scripts/translate_content.py --questions-only  # 질문만
 > YAML 정의(`agents/`): 11개 — Crew 내 `config/agents.yaml`로 관리되는 에이전트
 > 인라인 정의: 2개 — CodegenCrew, NotionEditCrew의 에이전트는 `agents/`에 원본 YAML 없이 각 Crew의 `config/agents.yaml`에만 정의
 
-> 모든 Crew는 Tier 1 (`gemma4:26b`) 사용 — 품질 최우선, 응답 지연 허용
+> 모든 Crew는 Tier 1 슬롯(`HIGH_PERF_MODEL`, 기본 `gemma4:12b`)을 쓴다. 26b는 `ORCH_HIGH_PERF_MODEL=gemma4:26b`로 지정
 
 ### 커스텀 도구 (src/tools/)
 
@@ -291,7 +306,9 @@ python scripts/translate_content.py --questions-only  # 질문만
   - 도구: `append_to_notion_page`, `update_notion_block`, `delete_notion_block`, `insert_after_notion_block`, `create_notion_child_page`
   - 명령: `python main.py notion write`, `notion update`, `notion delete`, `notion insert`, `python main.py artifacts`, `python main.py meetings`
   - 스크립트: `scripts/sync_notion.py`, `scripts/sync_artifacts.py`, `scripts/sync_meeting_notes.py`, 그 밖에 노션에 쓰는 `scripts/` 스크립트
-  - `NotionEditCrew`나 `DocumentationCrew`가 쓰기 도구로 편집을 직접 반영하는 것. 두 Crew의 에이전트에는 쓰기 도구가 아직 연결돼 있고(`src/crews/notion_edit/crew.py`, `src/crews/documentation/crew.py`), 프롬프트가 쓰지 말라고 지시한다.
+  - `NotionEditCrew`와 `DocumentationCrew`의 에이전트에는 노션 쓰기 도구를 연결하지 않는다(`src/crews/notion_edit/crew.py`, `src/crews/documentation/crew.py`). 두 Crew는 편집안 파일만 만든다.
+  - GUI 확인함의 승인(`src/gui/review.py`의 `approve`)은 노션에 쓰지 않는다. 대기 항목을 `output/_review/approved/`로 옮기고 초안은 `output/meetings/`에 남긴다.
+- 노션 연동이 페이지를 읽지 못하면(404, 페이지가 연동에 연결되지 않음) GUI 채팅에 `점검 경고`, `노션 접근 오류`로 뜬다(`src/gui/health.py`, `src/tools/notion_tools.py`의 `ERROR_HOOKS`). 연결은 사용자가 정하고, 노션에서 페이지 ••• → 더 보기 → 연결에서 연동을 추가한다.
 - API 읽기 도구는 글자만 돌려주어 링크가 보이지 않는다(`src/tools/notion_tools.py`). 작업 절차 3번의 링크 확인은 UI에서 한다.
 - 공개 API로는 표 열 너비를 바꿀 수 없다(표 블록은 열 개수와 머리행/머리열 여부만 다룬다). 표 너비 맞추기는 UI에서 한다.
 
