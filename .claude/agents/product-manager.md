@@ -23,4 +23,4 @@ model: sonnet
 ## 프로젝트 컨텍스트
 - 서비스: AI Interview — 프론트엔드 엔지니어를 위한 AI 기반 기술 학습 및 모의 면접 서비스
 - 운영: 무자본 1인 개인, 무료 서비스만 활용
-- Notion 기획서: 3a0141f8-c327-81fe-bfbf-e35fd03e8c19
+- Notion 기획서: `config/notion_pages.json`의 `기획서`

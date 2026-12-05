@@ -22,4 +22,4 @@ model: sonnet
 - 엣지 케이스 별도 명시
 
 ## 프로젝트 컨텍스트
-- Notion 진행 가이드: 3a0141f8-c327-81ba-9d0e-e7444b9d2df8
+- Notion 진행 현황: `config/notion_pages.json`의 `Phase별 마일스톤 & 체크리스트`

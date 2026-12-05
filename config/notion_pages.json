@@ -1,4 +1,6 @@
 {
+  "워크스페이스 안내": "42d141f8-c327-80ba-811f-fad85f6ae0ca",
+
   "메인": "3a0141f8-c327-80eb-ba18-d9637ff76f63",
   "메인 허브": "3a0141f8-c327-80eb-ba18-d9637ff76f63",
   "AI Interview": "3a0141f8-c327-80eb-ba18-d9637ff76f63",
@@ -18,6 +20,7 @@
   "AI-Interview-web": "3a1141f8-c327-817d-b249-ca148bd8788b",
   "AI-Interview-server": "3a1141f8-c327-8199-a393-c07870317450",
   "AI-Interview-orchestrator": "3a1141f8-c327-813b-aa0e-eedb0cfb83ce",
+  "AI-orchestrator": "42d141f8-c327-80f0-bd7f-f4f6d02b5824",
 
   "프로젝트 진행": "3a1141f8-c327-81fc-9481-fc9f9c5f14a4",
   "마일스톤": "3a1141f8-c327-8115-a75b-dec8e4336274",

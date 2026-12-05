@@ -30,4 +30,4 @@ model: sonnet
 - 서비스: AI Interview — 프론트엔드 엔지니어를 위한 AI 기반 기술 학습 및 모의 면접 서비스
 - Phase 0: 개념 학습(메타인지), Phase 1: AI 모의 면접
 - 운영: 무자본 1인 개인, 무료 서비스만 활용
-- Notion 메인: 3a0141f8-c327-80eb-ba18-d9637ff76f63
+- Notion 메인 허브: `config/notion_pages.json`의 `메인 허브`

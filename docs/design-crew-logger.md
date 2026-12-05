@@ -114,6 +114,8 @@ logs/                  # (신규) 실행 로그 디렉토리 (gitignored)
 
 > 작성일: 2026-07-17
 > 상태: 구현 완료 (src/crews/documentation/, scripts/sync_notion.py)
+> 안내: 노션 작성의 현재 기준과 편집 경로는 `CLAUDE.md` "노션 작성 원칙"을 따른다. 아래 "새 원칙"과 2단계 파이프라인은 작성 당시 기록이다.
+> 구현 → 서기에이전트(`DocumentationCrew`)에는 노션 쓰기 도구도 연결돼 있고(`src/crews/documentation/crew.py`), `scripts/sync_notion.py`는 초안의 페이지 섹션 전체를 해당 페이지 끝에 덧붙인다(기존 블록은 고치지 않는다).
 
 ## 1. 배경
 
