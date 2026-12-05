@@ -66,14 +66,16 @@ src/
     qa/               # QA 테스트 전략 — QA 엔지니어
     infra/            # 인프라 CI/CD — 인프라 전문가
     data/             # 데이터 파이프라인 — 데이터 엔지니어
-    documentation/    # 문서 감사 — 서기관리 에이전트 + 노션 동기화
+    documentation/    # 문서 감사 — 서기관리 에이전트 + 노션 편집안 초안
     review/           # 외부인사 리뷰 — 외부인사 (Devil's Advocate)
     codegen/          # 코드 생성 — 설계 문서 기반 타 레포 코드 생성
-    notion_edit/      # AI 노션 편집 — 키워드 검색 + AI 검증으로 정확한 블록 편집
+    notion_edit/      # AI 노션 편집안 — 키워드 검색 + AI 검증으로 블록 단위 편집안 작성
     (각 Crew: config/agents.yaml + config/tasks.yaml + crew.py)
 scripts/              # 유틸리티 (sync, 변환, 테스트 등)
 docs/                 # 설계 문서
 .claude/agents/       # 이 레포에서 사용하는 Claude Code 서브에이전트
+.claude/settings.json # Claude Code 프로젝트 설정 (Stop 훅: 레포 변경 시 노션 반영 점검)
+.claude/hooks/        # 훅 스크립트 (notion-sync-check.sh)
 main.py               # CrewAI 실행 엔트리포인트
 output/               # Crew 실행 결과물 (gitignored)
 logs/                 # Crew 실행 로그 — 에이전트 발화 추적용 (gitignored)
@@ -102,31 +104,28 @@ python main.py codegen web "학습 페이지 컴포넌트 생성"     # web 레�
 python main.py codegen server "API 엔드포인트 생성"        # server 레포에 코드 생성
 python main.py codegen orchestrator "스크립트 생성"        # orchestrator 레포에 코드 생성
 
-# === 노션 직접 조작 (CLI) ===
+# === 노션 직접 조작 (CLI): 읽기, 검색만 쓴다 ("노션 작성 원칙"의 노션 편집 경로) ===
 python main.py notion list                                # 페이지 목록
 python main.py notion read <페이지>                       # 페이지 읽기 (전체)
-python main.py notion write <페이지> "마크다운 내용"       # 페이지에 추가
 python main.py notion search <페이지> <키워드>            # 블록 검색 (ID+맥락)
+# 아래 쓰기 명령은 코드에 있지만 노션 편집에 쓰지 않는다 (편집은 브라우저 UI)
+python main.py notion write <페이지> "마크다운 내용"       # 페이지에 추가
 python main.py notion update <블록ID> "새 내용"            # 블록 수정
 python main.py notion delete <블록ID>                     # 블록 삭제
 python main.py notion insert <페이지> <기준블록ID> "내용"  # 블록 뒤에 삽입
 
-# === AI 노션 편집 (AI 모델이 검색+검증+편집) ===
-python main.py notion-edit <페이지> "편집 지시"
+# === AI 노션 편집안 (AI 모델이 읽기+검색+검증 후 편집안 작성, 노션 반영은 브라우저 UI) ===
+python main.py notion-edit <페이지> "편집 지시"            # 결과: output/notion-edit-result.md
 # 예: python main.py notion-edit 의사결정 "Step 4 상태를 완료로 변경"
-# 예: python main.py notion-edit 기획서 "카테고리 수를 9개에서 10개로 수정"
+# 예: python main.py notion-edit 기획서 "카테고리 절 아래에 '구현 →'으로 시작하는 연결 줄 추가"
 
-# === 에이전트 사무실 GUI + 지시 채팅 ===
-python main.py gui             # 사무실 GUI 기동 (http://127.0.0.1:8765)
-                               # 메신저 하단 입력창에 사내 메신저처럼 지시한다.
-                               # 스크립트(scripts/design_*.py)를 짤 필요가 없다.
-
-# === 산출물 관리 ===
+# === 산출물 관리: 노션 쓰기 경로라 노션 편집에 쓰지 않는다 ("노션 작성 원칙") ===
 python main.py artifacts       # 산출물 레지스트리 동기화 (로컬 → 노션)
 python main.py meetings        # 에이전트 회의록 동기화 (3개 레포 → 노션, 일자+주제별 하위 페이지)
 
 # === 유틸리티 스크립트 ===
-# 노션 동기화 (서기에이전트 초안 → Notion 반영)
+# 노션 동기화 (서기에이전트 초안의 페이지 섹션 전체를 해당 페이지 끝에 덧붙임, 기존 블록은 고치지 않음)
+# 노션 쓰기 경로라 노션 편집에 쓰지 않는다 ("노션 작성 원칙")
 python scripts/sync_notion.py              # 대화형 (페이지별 확인)
 python scripts/sync_notion.py --dry-run    # 미리보기만
 python scripts/sync_notion.py --auto       # 전체 자동 반영
@@ -150,13 +149,13 @@ python scripts/translate_content.py --questions-only  # 질문만
 | QACrew | QA 엔지니어 | 테스트 전략, 테스트 케이스 |
 | InfraCrew | 인프라 전문가 | CI/CD, 배포 전략 |
 | DataCrew | 데이터 엔지니어 | 스키마 최적화, 파이프라인 |
-| DocumentationCrew | 서기관리 | 문서 감사, CHANGELOG, 노션 업데이트 초안 |
+| DocumentationCrew | 서기관리 | 문서 감사, CHANGELOG, 노션 편집안 초안 |
 | ReviewCrew | 외부인사 | Devil's Advocate, 경쟁력 분석 |
 | CodegenCrew | 코드 생성 개발자 *(인라인)* | 타 레포(web/server) 코드 파일 생성 |
-| NotionEditCrew | 노션 편집 에이전트 *(인라인)* | 키워드 검색 → AI 검증 → 정확한 블록 편집 |
+| NotionEditCrew | 노션 편집 에이전트 *(인라인)* | 키워드 검색 → AI 검증 → 블록 단위 편집안 |
 
 > YAML 정의(`agents/`): 11개 — Crew 내 `config/agents.yaml`로 관리되는 에이전트
-> 인라인 정의: 2개 — CodegenCrew, NotionEditCrew의 에이전트는 Crew 코드 내에서 직접 정의
+> 인라인 정의: 2개 — CodegenCrew, NotionEditCrew의 에이전트는 `agents/`에 원본 YAML 없이 각 Crew의 `config/agents.yaml`에만 정의
 
 > 모든 Crew는 Tier 1 (`gemma4:26b`) 사용 — 품질 최우선, 응답 지연 허용
 
@@ -183,7 +182,9 @@ python scripts/translate_content.py --questions-only  # 질문만
 
 - rich_text: 1860/2000자 (7% 여유)
 - blocks/request: 93/100개 (7% 여유)
-- 자동 청킹: 긴 텍스트는 1860자 단위로, 많은 블록은 93개 단위로 분할 전송
+- 자동 청킹: 긴 텍스트는 1860자 단위로(코드 블록은 2000자 단위), 많은 블록은 93개 단위로 분할 전송. `src/tools/notion_tools.py` 기준이며 `scripts/sync_notion.py`는 나누지 않는다
+- `src/tools/notion_tools.py`의 마크다운 변환은 제목(h1~h3), 글머리 목록, 단락, 코드 블록만 만들고 인라인은 굵게(`**`)만 바꾼다. 표 셀(`table_row`)과 페이지 제목을 고치는 도구는 없다
+- 읽기 도구와 쓰기 도구의 사용 범위: 아래 "노션 작성 원칙"의 노션 편집 경로 참고
 
 ## 개발 역할 분담 (필수 원칙)
 
@@ -209,16 +210,81 @@ python scripts/translate_content.py --questions-only  # 질문만
 
 ### 노션 작성 원칙
 
-- **노션 문서 작성/업데이트 시 서기에이전트(DocumentationCrew) 활용 필수**
-- 서기에이전트가 노션용 초안을 생성 → 리뷰 후 노션에 반영하는 2단계 워크플로우
-- 의사결정 기록(Decision Log) 등 긴급 로그는 예외적으로 직접 기록 가능
+노션 문서를 쓰고 고칠 때 따르는 규칙의 원본은 이 섹션 하나다(기준 2026-12-05). Claude Code, `.claude/agents/` 서브에이전트, Crew(`python main.py docs`, `python main.py notion-edit`)가 모두 이 섹션을 따르고, 다른 파일은 이 섹션을 가리킨다. 예외로 `src/crews/notion_edit/config/tasks.yaml`에는 이 섹션의 요약이 있다(그 Crew의 에이전트에는 파일 읽기 도구가 없다). 이 섹션을 고치면 그 요약도 함께 고친다.
+
+노션 워크스페이스 전체의 구조, 회사 영역 경계, 공개 페이지 규칙은 노션 `0. 워크스페이스 안내` 페이지가 원본이다. 이 섹션과 함께 그 페이지의 규칙을 지킨다(페이지 ID는 `config/notion_pages.json`의 `워크스페이스 안내`).
+
+#### 작업 절차
+
+1. 같은 목적과 목표를 명확히 지시한 여러 관점의 에이전트(Claude Code 서브에이전트, Crew)를 병렬로 돌리고, 교차 논의로 하나의 방안을 만든다. 예: "사실 감사" 관점과 "문서 운영" 관점이 각각 안을 내고, 교차 검토로 최종 편집안 하나를 만든다. 두 안이 갈리면 코드를 다시 열어 확인하고, 어느 쪽을 택했는지 한 줄 이유를 남긴다.
+2. 선정된 방안을 실행한다. 노션 페이지 편집은 아래 "노션 편집 경로"를 따른다.
+3. 작업을 모두 마친 뒤 구조와 모든 페이지가 의도대로 정리됐는지 예외 없이 검토한다. 편집한 페이지를 다시 읽어 편집안과 대조하고, 남은 찌꺼기 글자, 원치 않는 자동 링크, 금지된 링크가 없는지 본다.
+4. 편집안 형식: 페이지별로 번호 붙인 연산(`SUB` 글자 일부 교체, `CELL` 표 셀 교체, `REPLACE` 연속 블록 교체, `INSERT_AFTER` 삽입, `DELETE` 삭제, `TITLE` 제목 변경). 연산마다 근거(파일:줄, 커밋)를 붙인다. 끝에 (1) 바꾸지 않기로 한 항목과 이유 (2) 사용자 결정 필요 목록 (3) 노션 밖(레포 문서 등) 메모를 둔다.
+
+- 서기에이전트는 모든 노션 작업이 반드시 거치는 관문이다(필수). 1번의 관점 중 하나로 반드시 넣고, 문서 감사와 편집안 초안으로 사실 감사와 문서 간 일관성 점검을 맡는다. 서기에이전트를 거치지 않은 편집안은 노션에 반영하지 않는다.
+  - 실행: `DocumentationCrew`(`python main.py docs`, 산출물 `output/notion-update-draft.md`). 이 장비에서 Crew를 돌릴 수 없으면(Ollama 미설치 등) 같은 페르소나의 Claude Code 서브에이전트 `doc-secretary`(`.claude/agents/doc-secretary.md`)로 대신하고, 어느 쪽을 썼는지 답변에 남긴다.
+- `python main.py notion-edit`는 페이지 1개에 대한 편집안(`output/notion-edit-result.md`)을 만든다. 이것도 1번의 관점 중 하나로 쓸 수 있다.
+
+#### 레포 변경 시 노션 반영 (필수)
+
+- 이 레포의 노션 문서는 `AI-orchestrator` 페이지와 그 하위 페이지다. 페이지 ID는 `config/notion_pages.json`의 `AI-orchestrator`에 있다.
+- 이 레포에 변경(코드, 설정, 에이전트 정의, Crew 프롬프트, 스크립트, 레포 문서)이 생기면 같은 작업 안에서 노션 반영 여부를 판단한다. 커밋 여부와 상관없이 작업 트리에 변경이 생긴 시점부터 적용한다.
+  - 노션 문서 내용에 영향이 있으면 위 작업 절차대로 편집안을 만들고 브라우저 UI로 반영한다. 반영 전에 사용자 확인이 필요하면 편집안과 함께 묻는다.
+  - 영향이 없으면 반영하지 않는다.
+- 작업을 마칠 때 답변에 `노션 반영: 완료`, `노션 반영: 대기(이유)`, `노션 반영: 불필요(이유)` 중 한 줄을 남긴다.
+- Claude Code에서는 `.claude/settings.json`의 Stop 훅(`.claude/hooks/notion-sync-check.sh`)이 이 규칙을 강제한다. 마지막 점검 뒤 레포 상태(HEAD, 변경 내용, 추적하지 않는 파일)가 바뀐 채로 작업을 끝내려 하면 한 번 멈추고 위 판단을 요구한다. 점검 상태는 `.git/claude-notion-sync-state`에 저장한다(git에 올라가지 않는다).
+
+#### 사실 기준
+
+- 사실은 코드, git log, 레포 문서에서 확인한 것만 쓴다. 근거로 파일 경로(:줄)나 커밋 해시를 붙인다.
+- 레포 문서(`README.md`, `CLAUDE.md`, `ONBOARDING.md`, `docs/`)의 주장과 코드가 다르면 코드를 따른다.
+- 실행이나 빌드는 하지 않고 "동작한다"가 아니라 "코드에 있다"로 쓴다.
+- 확인이 안 되는 주장은 뺀다.
+- 기준 시점을 밝힌다. 예: "기준 YYYY-MM-DD, 배포 브랜치(`master`) 커밋 해시".
+- 데이터 행이 많은 데이터베이스는 행마다 고치지 않고 개수, 분류, 분포만 코드의 데이터와 대조한다.
+
+#### 문서 분류와 편집 범위
+
+- 기록 문서(기획서, PRD, 회의록, 시장 조사, 조사 레퍼런스): 본문을 다시 쓰지 않는다. 맨 위 안내 한두 줄이나 "구현 →"으로 시작하는 연결 줄만 붙인다.
+- 살아 있는 문서(허브, 현황, 사용법, 스펙, 체크리스트): 낡은 블록만 고친다. 섹션 대부분이 낡았으면(예: 표 전체가 TBD) 섹션을 통째로 바꾼다.
+- 같은 내용을 두 벌 두지 않는다. 한 곳에 두고 다른 곳은 그곳을 가리킨다. 예: 노션 페이지 이름과 ID 매핑은 `config/notion_pages.json` 한 곳에 두고, 다른 파일에 페이지 ID를 다시 적지 않는다.
+- 하지 않는 것: 페이지 삭제, 새 페이지 생성, 공유 설정 변경, 공용 계정 정보 수정. 필요하면 "사용자 결정 필요" 목록에만 적는다. 페이지 제목 변경은 허용한다.
+- 고칠 필요가 없는 페이지는 "변경 없음"과 이유를 한 줄로 남긴다.
+
+#### 문체와 형식
+
+- 한국어. 해당 페이지의 기존 말투(합니다체/한다체)와 형식(표, 목록, 코드 블록)을 따른다.
+- 새 문장에는 가운데점(·) 대신 쉼표를 쓴다.
+- 파일 경로, 파일명, 쿼리, 코드 식별자, CSS 변수는 인라인 코드로 감싼다(`.md`, `.py` 같은 확장자가 노션에서 자동 링크로 바뀌는 것을 막는다).
+- 구현 상태를 덧붙이는 메모는 "구현 →"으로 시작한다.
+- 표는 페이지 너비 100%에 맞춘다. 열 너비는 내용 기준으로 정한다: 짧은 라벨 열(번호, 키, 상태)은 줄바꿈 없이 들어갈 만큼만, 남는 폭은 긴 설명 열에 준다.
+- 할 일 목록의 체크는 실제 상태와 맞춘다.
+
+#### 보안과 분리
+
+- 소속 회사 관련 이름, 링크, 페이지 ID를 이 프로젝트의 문서(노션 페이지, 레포 문서)에 넣지 않는다. 회사 영역과 이 프로젝트 문서 사이에 링크, 멘션, 의존을 만들지 않는다(양방향).
+- 이메일, 키, 토큰, 노션 페이지 ID를 문안에 새로 넣지 않는다. 페이지는 이름으로 가리키고, ID는 `config/notion_pages.json`에서 찾는다.
+- 링크만 있으면 누구나 읽는 공개 페이지에는 편집 진입 방법, 편집키 처리, 백엔드나 시트 주소, 실명 예시, 실제 주소 예시, 환경변수 이름을 넣지 않는다.
+- 토큰은 git에서 제외된 로컬 `.env`에만 둔다. 문서, 커밋, 프롬프트, 메모리에는 넣지 않는다. 토큰이 대화나 문서에 노출되면 폐기하고 재발급한다.
+
+#### 노션 편집 경로
+
+- 노션 페이지 편집은 노션 API를 쓰지 않고 브라우저 UI(Claude in Chrome)에서 한다.
+- 레포의 노션 API 도구는 코드에 남아 있지만 페이지 읽기, 검색, 쿼리와 편집안 작성에만 쓴다. 해당하는 것: 도구 `list_notion_pages`, `read_notion_page`, `read_notion_page_full`, `search_notion_blocks`, `query_notion_database`, 명령 `python main.py notion list`, `notion read`, `notion search`, `python main.py docs`(감사와 편집안 초안), `python main.py notion-edit`(편집안).
+- 아래 쓰기 경로는 코드에 있지만 노션 편집에 쓰지 않는다.
+  - 도구: `append_to_notion_page`, `update_notion_block`, `delete_notion_block`, `insert_after_notion_block`, `create_notion_child_page`
+  - 명령: `python main.py notion write`, `notion update`, `notion delete`, `notion insert`, `python main.py artifacts`, `python main.py meetings`
+  - 스크립트: `scripts/sync_notion.py`, `scripts/sync_artifacts.py`, `scripts/sync_meeting_notes.py`, 그 밖에 노션에 쓰는 `scripts/` 스크립트
+  - `NotionEditCrew`나 `DocumentationCrew`가 쓰기 도구로 편집을 직접 반영하는 것. 두 Crew의 에이전트에는 쓰기 도구가 아직 연결돼 있고(`src/crews/notion_edit/crew.py`, `src/crews/documentation/crew.py`), 프롬프트가 쓰지 말라고 지시한다.
+- API 읽기 도구는 글자만 돌려주어 링크가 보이지 않는다(`src/tools/notion_tools.py`). 작업 절차 3번의 링크 확인은 UI에서 한다.
+- 공개 API로는 표 열 너비를 바꿀 수 없다(표 블록은 열 개수와 머리행/머리열 여부만 다룬다). 표 너비 맞추기는 UI에서 한다.
 
 ### 금지 사항
 
 - Claude Code가 에이전트 없이 단독으로 설계 결정을 내리지 않는다
 - 에이전트 산출물 없이 새로운 마일스톤의 구현을 시작하지 않는다
 - 에이전트 설계와 다른 방향의 구현은 반드시 사유를 기록한다
-- 노션 문서를 서기에이전트 경유 없이 직접 작성하지 않는다 (의사결정 로그 예외)
+- 노션 문서를 위 "노션 작성 원칙"을 벗어나 작성하거나 고치지 않는다
 
 ## 관련 레포
 
