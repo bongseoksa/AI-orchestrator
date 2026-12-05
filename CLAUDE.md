@@ -1,4 +1,4 @@
-# CLAUDE.md — AI-Interview-orchestrator
+# CLAUDE.md — AI-orchestrator
 
 에이전트 정의 원본 및 워크플로우를 관리하는 오케스트레이터 레포.
 
@@ -48,6 +48,16 @@ src/
   tools/
     file_tools.py     # 파일 조작 도구 (크로스 레포 읽기/쓰기, 경로 안전성 검증)
     notion_tools.py   # Notion REST API 도구 (읽기/쓰기/검색/수정/삭제/삽입)
+  gui/
+    events.py         # OfficeEvent — 이벤트 단일 포맷
+    bus.py            # WebSocket fan-out
+    listener.py       # CrewAI 이벤트 캡처 (콘솔 + JSONL + WS)
+    runner.py         # 순차 실행 큐 (ThreadPoolExecutor(1), 거절 없음)
+    dispatch.py       # 지시 채팅 — 라우터 + 라운드 회의(최대 3라운드) + 디자인 회의 패널 + doc_name/trim
+    review.py         # 확인함 — 파일 기반 승인 큐 (노션 반영은 승인 후)
+    server.py         # FastAPI (REST + WS + 정적)
+    roster.py         # 에이전트 로스터
+    web/              # SPA (index.html, office.js, office.css)
   crews/
     research/         # Phase 1: 시장 조사 — 전략 관리자
     planning/         # Phase 2-4: 기획 — PM + PjM
