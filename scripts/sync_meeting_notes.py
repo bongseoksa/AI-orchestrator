@@ -29,9 +29,6 @@ from src.tools.notion_tools import (
     _api_request,
     _markdown_to_blocks,
     _get_all_blocks,
-    _block_text,
-    append_to_notion_page,
-    create_notion_child_page,
     MAX_BLOCKS_PER_REQUEST,
 )
 

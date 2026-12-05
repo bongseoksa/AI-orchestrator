@@ -9,26 +9,29 @@
 - Phase별 워크플로우 정의
 - 환경 설정/모델 선정 상세: `ONBOARDING.md` 참조
 - CrewAI + Ollama 기반 자율 에이전트 실행 환경
+- 에이전트 사무실 GUI(`src/gui/`, `python main.py gui`): Crew 실행, 지시 채팅(라운드 회의), 확인함
 
 ## AI 모델 & 에이전트 프레임워크
 
-- **프레임워크**: CrewAI v1.15.4 (MIT, self-hosted, 무료)
-- **LLM**: Ollama 로컬 모델 (Tier 1: Gemma 4 26B 개발용 고정, Tier 2: Gemma 4 12B 유저 대면용)
+- **프레임워크**: CrewAI 1.15.x (`requirements.txt`: `>=1.15.0,<2.0.0`, MIT, self-hosted, 무료)
+- **LLM**: Ollama 로컬 모델 (Tier 1: Gemma 4 26B 개발용 고정, Tier 2: Gemma 4 12B)
+- **GUI**: FastAPI + uvicorn (`127.0.0.1:8765` 고정)
 - **Python**: 3.13 (.venv 가상환경)
+- **의존성**: `requirements.txt` (crewai, fastapi, uvicorn)
 - **실행**: `source .venv/bin/activate && python main.py <command>`
 - **모든 모델 라이선스**: Apache 2.0 (상업적 사용 무제한, 로열티 없음)
 
 ### AI 모델 2-Tier 전략 (Ollama 로컬 모델)
 
-| Tier | 모델 | RAM | 속도 | 용도 |
-|------|------|-----|------|------|
-| **Tier 1 (고성능)** | `gemma4:26b` MoE | ~15GB | ~70-80 t/s | 시드 데이터 생성, 학습 콘텐츠 작성, Q&A 검증, 시장 조사, PRD 작성 |
-| **Tier 1 대안** | `qwen3.5:35b-a3b` MoE | ~20GB | ~70-80 t/s | 코딩 특화 태스크 |
-| **Tier 2 (경량)** | `gemma4:12b` Dense | ~6.6GB | ~80-90 t/s | 유저 대면 콘텐츠 생성 (AI 요약·팁, 면접 피드백 등) |
-| **Tier 2 대안** | `qwen3:8b` Dense | ~5.2GB | ~120+ t/s | 빠른 반복, 경량 태스크 |
+| Tier | `src/config/llm.py` 상수 | 모델 | RAM | 속도 | 쓰는 곳 |
+|------|------|------|-----|------|------|
+| **Tier 1 (고성능)** | `HIGH_PERF_MODEL` | `gemma4:26b` MoE | ~15GB | ~70-80 t/s | 11개 Crew 전부, GUI 회의 발언과 쟁점 정리, `scripts/design_*.py` 등 |
+| **Tier 2 (경량)** | `DEFAULT_MODEL` | `gemma4:12b` Dense | ~6.6GB | ~80-90 t/s | 26b 미설치 시 대체, GUI 지시 라우터, `scripts/translate_content.py` |
 
-- **Tier 1**: 품질 최우선, 응답 지연 허용 — 모든 개발용 Crew에 적용
-- **Tier 2**: 속도 우선 — 향후 서비스용 콘텐츠 생성 Crew에 적용
+- **Tier 1**: 품질 최우선, 응답 지연 허용. 모든 개발용 Crew에 적용
+- **Tier 2**: 속도 우선. 유저 대면 콘텐츠, 빠른 판단에 적용
+- `get_llm()`은 요청 모델이 Ollama에 없으면 `gemma4:12b`로 대체한다(`[LLM fallback]` 출력)
+- `FAST_MODEL`(`qwen3:8b`)은 상수만 있고 쓰는 곳이 없다. `qwen3.5:35b-a3b`, `qwen3:14b`는 비교표에만 있는 후보다
 - 모델 비교표, 선정 근거 상세: `ONBOARDING.md` 참조
 
 ## 비용 제약
@@ -41,23 +44,25 @@
 
 ```
 agents/               # 에이전트 YAML 정의 원본 (11개)
+config/
+  notion_pages.json   # 노션 페이지 이름 ↔ ID 매핑 (유일한 원본)
 src/
   config/
     llm.py            # Ollama LLM 설정 (2-Tier: 26B 고성능 / 12B 경량)
-    crew_logger.py    # Crew 실행 로거 (BaseEventListener 기반)
+    crew_logger.py    # Crew 실행 로거 (BaseEventListener 기반, logs/)
   tools/
     file_tools.py     # 파일 조작 도구 (크로스 레포 읽기/쓰기, 경로 안전성 검증)
     notion_tools.py   # Notion REST API 도구 (읽기/쓰기/검색/수정/삭제/삽입)
   gui/
     events.py         # OfficeEvent — 이벤트 단일 포맷
     bus.py            # WebSocket fan-out
-    listener.py       # CrewAI 이벤트 캡처 (콘솔 + JSONL + WS)
+    listener.py       # CrewAI 이벤트 캡처 (콘솔 + JSONL(gui_data/sessions/) + WS)
     runner.py         # 순차 실행 큐 (ThreadPoolExecutor(1), 거절 없음)
     dispatch.py       # 지시 채팅 — 라우터 + 라운드 회의(최대 3라운드) + 디자인 회의 패널 + doc_name/trim
-    review.py         # 확인함 — 파일 기반 승인 큐 (노션 반영은 승인 후)
-    server.py         # FastAPI (REST + WS + 정적)
+    review.py         # 확인함 — 파일 기반 승인 큐 (output/_review/, 노션 반영은 승인 후)
+    server.py         # FastAPI (REST + WS + 정적), start_server() 127.0.0.1:8765
     roster.py         # 에이전트 로스터
-    web/              # SPA (index.html, office.js, office.css)
+    web/              # SPA (index.html, office.js, office.css, floor.js, pixel.js)
   crews/
     research/         # Phase 1: 시장 조사 — 전략 관리자
     planning/         # Phase 2-4: 기획 — PM + PjM
@@ -71,14 +76,17 @@ src/
     codegen/          # 코드 생성 — 설계 문서 기반 타 레포 코드 생성
     notion_edit/      # AI 노션 편집안 — 키워드 검색 + AI 검증으로 블록 단위 편집안 작성
     (각 Crew: config/agents.yaml + config/tasks.yaml + crew.py)
-scripts/              # 유틸리티 (sync, 변환, 테스트 등)
-docs/                 # 설계 문서
+scripts/              # 마일스톤 설계 스크립트(design_*.py 등), 동기화, 번역 유틸리티
+tests/                # test_dispatch.py — GUI 디스패처 자가검증 (pytest 없음, 직접 실행)
+docs/                 # 설계 문서 (gui/: GUI 설계 01~08, meeting-notes/)
 .claude/agents/       # 이 레포에서 사용하는 Claude Code 서브에이전트
 .claude/settings.json # Claude Code 프로젝트 설정 (Stop 훅: 레포 변경 시 노션 반영 점검)
 .claude/hooks/        # 훅 스크립트 (notion-sync-check.sh)
+.githooks/            # pre-commit (민감 파일, 시크릿 차단, core.hooksPath로 활성화)
 main.py               # CrewAI 실행 엔트리포인트
 output/               # Crew 실행 결과물 (gitignored)
 logs/                 # Crew 실행 로그 — 에이전트 발화 추적용 (gitignored)
+gui_data/             # GUI 세션 이벤트 로그 (gitignored)
 .env                  # 환경 변수 (NOTION_TOKEN 등, gitignored)
 .env.example          # 환경 변수 템플릿
 ```
@@ -87,6 +95,14 @@ logs/                 # Crew 실행 로그 — 에이전트 발화 추적용 (gi
 
 ```bash
 source .venv/bin/activate
+python main.py               # 명령어 목록
+
+# === 에이전트 사무실 GUI ===
+python main.py gui           # http://127.0.0.1:8765 (브라우저 자동 열림, 종료 Ctrl+C)
+# 라운드 회의 설정(선택, 셸 환경변수): MEETING_MAX_ROUNDS, MEETING_PARALLEL, MEETING_TIME_LIMIT_SEC (.env.example 참고)
+
+# === 테스트 (LLM, 노션 호출 없음) ===
+python tests/test_dispatch.py
 
 # === 설계 Crew (Ollama 로컬 모델) ===
 python main.py research      # Phase 1: 시장 조사
