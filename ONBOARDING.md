@@ -37,7 +37,7 @@ pip install -r requirements.txt
 
 # 환경 변수 설정 (최초 1회)
 cp .env.example .env
-# .env 파일에 NOTION_TOKEN 값 설정
+# .env 파일에 NOTION_TOKEN 값 설정 (토큰 취급 규칙: CLAUDE.md "노션 작성 원칙")
 
 # Ollama 모델 다운로드 (최초 1회)
 ollama pull gemma4:12b        # 기본 모델 (~6.6GB)
@@ -71,11 +71,11 @@ python main.py review         # 외부인사 리뷰
 python main.py codegen web "작업 설명"
 python main.py codegen server "작업 설명"
 
-# 5. 노션 조작
+# 5. 노션 읽기와 편집안 (노션 편집은 브라우저 UI에서, CLAUDE.md "노션 작성 원칙")
 python main.py notion list                    # 페이지 목록
 python main.py notion read <페이지>           # 읽기
 python main.py notion search <페이지> <키워드> # 블록 검색
-python main.py notion-edit <페이지> "편집 지시" # AI 편집
+python main.py notion-edit <페이지> "편집 지시" # AI 편집안 작성
 ```
 
 ## 5. 종료
@@ -104,8 +104,8 @@ deactivate
 | `python main.py docs` | 문서 감사 실행 |
 | `python main.py review` | 외부인사 리뷰 실행 |
 | `python main.py codegen <repo> "설명"` | 타 레포 코드 생성 |
-| `python main.py notion list\|read\|write\|search\|...` | 노션 CLI 조작 |
-| `python main.py notion-edit <페이지> "지시"` | AI 노션 편집 |
+| `python main.py notion list\|read\|search` | 노션 CLI 읽기, 검색 (`write`, `update`, `delete`, `insert`는 코드에 있지만 노션 편집에 쓰지 않음) |
+| `python main.py notion-edit <페이지> "지시"` | AI 노션 편집안 작성 (반영은 브라우저 UI) |
 | `ollama serve` | Ollama 서버 시작 |
 | `ollama list` | 설치된 모델 목록 |
 | `ollama pull <model>` | 모델 다운로드 |
@@ -121,7 +121,7 @@ src/
     llm.py            # Ollama LLM 설정 + 모델 비교표
   tools/
     file_tools.py     # 파일 조작 도구 (크로스 레포, 경로 검증)
-    notion_tools.py   # Notion REST API 도구 (9개 도구, 7% 안전 마진)
+    notion_tools.py   # Notion REST API 도구 (10개 도구, 7% 안전 마진)
   crews/              # 11개 Crew (각각 config/agents.yaml + config/tasks.yaml + crew.py)
     research/         # Phase 1: 시장 조사 — 전략 관리자
     planning/         # Phase 2-4: 기획 — PM + PjM
@@ -133,7 +133,7 @@ src/
     documentation/    # 문서 감사 — 서기관리 에이전트
     review/           # 외부인사 리뷰 — 외부인사
     codegen/          # 코드 생성 — 타 레포 코드 파일 생성
-    notion_edit/      # AI 노션 편집 — 키워드 검색 + AI 검증
+    notion_edit/      # AI 노션 편집안 — 키워드 검색 + AI 검증
 scripts/              # 유틸리티 (sync, 변환, 테스트 등)
 .claude/agents/       # Claude Code 서브에이전트 (7개)
 main.py               # CrewAI 실행 엔트리포인트
@@ -184,7 +184,7 @@ output/               # Crew 실행 결과물 (gitignored)
 
 ## 10. 관련 문서
 
-- `CLAUDE.md` — 에이전트 컨텍스트 (Claude Code용)
+- `CLAUDE.md` — 에이전트 컨텍스트 (Claude Code용), 노션 문서 규칙의 원본("노션 작성 원칙")
 - `agents/*.yaml` — 에이전트 정의 원본
 - `src/config/llm.py` — 모델 선정 근거 상세
-- Notion 사업계획서: 에이전트 조직 구조, 실행 로드맵
+- `config/notion_pages.json` — 노션 페이지 이름과 ID 매핑 (`python main.py notion list`로 확인)

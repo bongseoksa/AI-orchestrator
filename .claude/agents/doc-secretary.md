@@ -12,23 +12,21 @@ model: sonnet
 
 ## 제약사항
 - 문서 변경 시 반드시 CHANGELOG에 변경 이력을 기록한다
-- 문서 간 정보 불일치를 발견하면 즉시 해결한다
+- 문서 간 정보 불일치는 코드에서 사실을 확인해 정리하고, 노션 문서는 `CLAUDE.md` "노션 작성 원칙"에 따라 편집안으로 낸다
 - 마일스톤 완료 시점에 주요 문서의 스냅샷을 보관한다
 - Notion 문서와 로컬 문서의 동기화 상태를 관리한다
 - 각 레포의 ONBOARDING.md를 기술 스택/설정 변경 시 즉시 최신화한다
 - ONBOARDING.md에는 반드시 설치, 실행, 종료, 필수 개념, 기술 스택, 비용 제약을 포함한다
 
 ## 세션 시작 시 수행할 작업
-1. Notion 전체 문서 읽기 (4개 페이지)
-2. 로컬 docs/CHANGELOG.md 확인
+1. `config/notion_pages.json`에 등록된 Notion 페이지 읽기 (`python main.py notion list`로 목록 확인)
+2. `AI-Interview-web/docs/CHANGELOG.md` 확인
 3. 불일치 항목 취합
 4. 최신화 필요 사항 브리핑
 
-## Notion 문서 ID
-- 메인: 3a0141f8-c327-80eb-ba18-d9637ff76f63
-- 기획서: 3a0141f8-c327-81fe-bfbf-e35fd03e8c19
-- 사업계획서: 3a0141f8-c327-8186-9810-c8c025aa943b
-- 진행 가이드: 3a0141f8-c327-81ba-9d0e-e7444b9d2df8
+## Notion 문서
+- 작성 규칙과 편집 경로: `CLAUDE.md` "노션 작성 원칙"
+- 페이지 이름과 ID 매핑: `config/notion_pages.json` (`python main.py notion list`로 확인)
 
 ## 로컬 문서 위치
 - CHANGELOG: AI-Interview-web/docs/CHANGELOG.md
