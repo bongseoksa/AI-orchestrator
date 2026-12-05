@@ -112,6 +112,62 @@ def build_meeting(agent_ids, agenda, context):
   로컬 모델의 위임 판단 품질이 불안하다.
 - 참석자 1명이면 서기 Task를 붙이지 않는다 → 그냥 답변 1건.
 
+## 5-2. 디자인 회의 (2026-12-06)
+
+로스터에 디자이너 에이전트가 없다. 화면, UI, UX 안건은 아래 패널이 함께 논의한다.
+구현 → `src/gui/dispatch.py`의 `DESIGN_PANEL`(관점 원문과 발언 순서의 단일 소스).
+
+| 순서 | 에이전트 | 맡은 관점 |
+|------|----------|-----------|
+| 1 | `frontend-senior` | 화면 관점, 사용자 관점 제안 |
+| 2 | `product-manager` | 상품 전체의 일관성, 적합성, 목적성 (서비스 관점) |
+| 3 | `project-manager` | 해당 기능의 UX/UI, 사용자 관점 (흐름, 화면 상태, 예외 화면) |
+| 4 | `backend-senior` | 데이터 관점 대응 사항 (데이터, API, 이벤트) |
+| 5 | `qa-engineer` | TC, 기능 시나리오, 서비스 시나리오 |
+| 6 | `doc-secretary` | 진행 내용 기록. 결과물에 `## 관점별 요약` 섹션이 추가된다 |
+
+- 여는 법: 채팅에 `@design`을 쓰면 LLM 라우터를 건너뛰고 패널을 고정 구성한다.
+  라우터가 `"design": true`로 판정해도 같은 패널이 된다. 일반 회의의 4명 제한은 적용하지 않는다.
+- 참석자마다 Task에 `[이번 회의에서 당신이 맡은 관점]` 한 줄이 들어간다. 일반 회의에는 들어가지 않는다.
+- 메신저 판정 표시는 `[디자인 회의] 안건 — 참석자`.
+
+## 5-3. 라운드 회의 (2026-12-06)
+
+회의(참석자 2명 이상, 디자인 회의 포함)는 위 §5의 한 바퀴 릴레이 대신 라운드로 진행한다.
+진행은 코드 규칙이 맡고, 로컬 모델은 발언과 쟁점 정리만 한다. LLM 진행자는 두지 않는다.
+Claude는 실행 중 어디에도 끼지 않는다 — Ollama만 켜져 있으면 혼자 돈다.
+구현 → `src/gui/dispatch.py`의 `run_meeting`, 회의 이벤트 묶음 → `src/gui/listener.py`의 `meeting_scope`.
+
+```
+R1 독립 발언   참석자 전원. 서로의 발언을 넘기지 않는다
+  → 서기(로컬 모델): 합의, 쟁점(최대 3개), 쟁점별 관련자를 JSON으로 추출
+R2 교차 토론   참석자 전원. R1 발언(1건당 600자로 잘라서)과 쟁점을 보고 동의·반박을 밝힌다
+  → 서기: 쟁점 재추출
+R3 쟁점 토론   쟁점이 남았을 때만, 그 쟁점 관련자만. 수용 / 조건부 수용 / 반대(대안)
+  → 서기 최종 정리 (일반: 결정사항/미결/액션아이템, 디자인: + 관점별 요약) → 확인함
+```
+
+설정은 셸 환경변수로 준다(`.env`에서는 읽지 않는다). 예: `MEETING_PARALLEL=2 python main.py gui`
+
+| 규칙 | 값 | 이유 |
+|------|----|------|
+| 라운드 상한 | 3 (`MEETING_MAX_ROUNDS`, 3을 넘길 수 없다) | 로컬 모델 발언이 길어 라운드마다 수 분이 든다 |
+| 동시 발언 수 | 1 (`MEETING_PARALLEL`) | 속도 설정일 뿐이다. 1이어도 R1은 서로 안 보고 낸 의견이다. `OLLAMA_NUM_PARALLEL`에 맞춰 올린다 |
+| 회의 시간 상한 | 45분 (`MEETING_TIME_LIMIT_SEC`) | 넘으면 다음 라운드를 열지 않고 최종 정리로 간다 |
+| 쟁점 추출 실패 | 쟁점 없음으로 본다 | JSON 파싱 실패나 예외로 회의가 끝없이 돌지 않게 한다 |
+| 발언 실패 | 그 발언만 비우고 이어 간다 | 한 라운드의 발언이 모두 실패하면 회의를 실패로 끝낸다 |
+| 발언 길이 지시 | R1 900자, R2 600자, R3 400자 | 다음 라운드 맥락이 Ollama 기본 컨텍스트를 넘지 않게 한다 |
+| 코드젠(`codegen-developer`) | R1에서 실행 태스크, 이후 토론 | 기존 회의와 같은 권한 |
+
+- **회의 중 의견**: 회의가 도는 동안 `@meeting 내용`을 보내면 새 실행 대신 다음 라운드 맥락에
+  `[사용자 의견]`으로 들어간다. 회의가 없으면 되묻는다. 메신저에는 `meeting.interjection`으로 표시된다.
+- **이벤트**: 회의 1건은 `crew.started` → `meeting.round` / 발언(`agent.*`, `tool.*`, `llm.*`) /
+  `meeting.issues` → `crew.completed`로 묶인다. 발언마다 도는 하위 Crew의 시작·완료는 내보내지 않는다.
+  그 밖에 `meeting.notice`(시간 상한, 추출 실패), `meeting.interjection`이 있다.
+- **회의록**: 진행 경과(라운드별 발언자, 사용자 의견, 쟁점)와 라운드별 발언 전문, 서기 정리를 담는다. 무절단(D8).
+- **한계(미검증)**: Ollama 실행 상태에서 실측하지 않았다. 발언용 하위 Crew의 이벤트 묶음은 CrewAI 이벤트 버스
+  위에서 확인이 필요하고, 회의 소요 시간도 재야 한다.
+
 ## 5-1. 권한 (도구)
 
 | 에이전트 | 도구 |
@@ -246,7 +302,7 @@ sqlite(`gui_data/review.db`) 스킵. 파일 몇 개 안 쌓인다.
 
 ## 12. 검증
 
-### 자가검증 — `python tests/test_dispatch.py` (13 pass)
+### 자가검증 — `python tests/test_dispatch.py` (34 pass, 2026-12-06)
 
 LLM·노션 호출 없음. 라우터는 스텁, 확인함은 임시 디렉토리.
 pytest를 붙이지 않았다 — 이 레포에 테스트 인프라가 없어서 의존성 한 줄을 위해 프레임워크를 들이지 않는다.
@@ -262,6 +318,15 @@ pytest를 붙이지 않았다 — 이 레포에 테스트 인프라가 없어서
 | `solo_is_not_meeting` | 1명 → Task 1개, 서기 없음 |
 | `meeting_appends_secretary` | 3명 → Agent 4·Task 4, 참석자 순서 유지, 서기 context 3개 |
 | `bad_ids` | 유효 0명 → ValueError |
+| `route_design_mention` / `route_llm_design` | `@design` 또는 라우터 `design` 판정 → 고정 패널 5명, LLM 스킵(멘션) |
+| `design_meeting_panel` | 패널 순서 고정, 참석자별 관점 전달, 서기 context 5개와 `관점별 요약` |
+| `plain_meeting_has_no_design_focus` | 일반 회의에는 관점 줄과 `관점별 요약`이 없다 |
+| `route_interject_mention` / `interject_without_meeting_asks` | `@meeting`은 LLM 없이 의견 경로로, 회의가 없으면 되묻기 |
+| `round_meeting_flow` | R1·R2 전원, R3는 쟁점 관련자만, R1은 남의 발언을 못 봄, R2는 R1과 쟁점을 봄, 관점 전달 |
+| `round_meeting_stops_without_issues` / `round_meeting_bad_json_ends` | 쟁점 없음·파싱 실패·추출 예외 → R3 없이 최종 정리 |
+| `round_meeting_interjection_next_round` | 회의 중 의견이 다음 라운드 맥락에 들어가고, 회의가 끝나면 받지 않음 |
+| `round_meeting_parallel_keeps_order` | 병렬이어도 발언 순서는 참석자 순서 |
+| `round_meeting_time_limit` / `round_meeting_failed_speaker_continues` / `round_meeting_needs_two` | 시간 상한, 발언 실패 시 계속, 1명은 회의가 아님 |
 | `transcript` | 3000자 발언 무절단 저장 (D8) |
 | `review_roundtrip` | enqueue→pending→preview→reject, 반려 시 초안 md도 삭제 |
 

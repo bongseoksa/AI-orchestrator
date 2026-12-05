@@ -53,7 +53,7 @@ src/
     bus.py            # WebSocket fan-out
     listener.py       # CrewAI 이벤트 캡처 (콘솔 + JSONL + WS)
     runner.py         # 순차 실행 큐 (ThreadPoolExecutor(1), 거절 없음)
-    dispatch.py       # 지시 채팅 — 라우터 + 임의 조합 회의 + doc_name/trim
+    dispatch.py       # 지시 채팅 — 라우터 + 라운드 회의(최대 3라운드) + 디자인 회의 패널 + doc_name/trim
     review.py         # 확인함 — 파일 기반 승인 큐 (노션 반영은 승인 후)
     server.py         # FastAPI (REST + WS + 정적)
     roster.py         # 에이전트 로스터

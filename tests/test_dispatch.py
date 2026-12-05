@@ -94,6 +94,175 @@ def t_route_fallback_asks():
     assert D.route("음", llm_call=boom)["ask"]
 
 
+DESIGN_ORDER = ["frontend-senior", "product-manager", "project-manager", "backend-senior", "qa-engineer"]
+
+
+def t_route_design_mention():
+    def boom(_):
+        raise AssertionError("@design이 있으면 LLM을 호출하면 안 된다")
+    r = D.route("@design 사무실 GUI 레이아웃 개편", llm_call=boom)
+    assert r["design"] is True and r["agents"] == DESIGN_ORDER, r
+    assert "@" not in r["agenda"] and "레이아웃" in r["agenda"], r["agenda"]
+
+
+def t_route_llm_design():
+    # 라우터가 design 판정을 내리면 agents 응답과 상관없이 고정 패널이 된다(4명 제한도 없다)
+    stub = lambda _: json.dumps({"agents": ["infra-expert"], "agenda": "확인함 화면 개선", "design": True})
+    r = D.route("확인함 화면 좀 고쳐줘", llm_call=stub)
+    assert r["design"] is True and r["agents"] == DESIGN_ORDER, r
+    stub = lambda _: json.dumps({"agents": ["infra-expert"], "agenda": "배포", "design": False})
+    assert D.route("배포 전략", llm_call=stub)["design"] is False
+
+
+def t_design_meeting_panel():
+    crew, is_meeting = D.build_crew(["infra-expert"], "GUI 레이아웃 개편", design=True)
+    assert is_meeting is True
+    cat = D._catalog()
+    assert [a.role for a in crew.agents[:5]] == [cat[i]["role"] for i in DESIGN_ORDER], "패널 순서 고정"
+    assert "서기" in crew.agents[-1].role and len(crew.agents) == 6
+    for aid, task in zip(DESIGN_ORDER, crew.tasks[:5]):
+        assert D.DESIGN_PANEL[aid] in task.description, f"{aid}에게 맡은 관점이 전달돼야 한다"
+    sec = crew.tasks[-1]
+    assert len(sec.context) == 5 and "관점별 요약" in sec.expected_output
+
+
+def t_plain_meeting_has_no_design_focus():
+    crew, _ = D.build_crew(["frontend-senior", "qa-engineer"], "테스트")
+    assert all("맡은 관점" not in t.description for t in crew.tasks)
+    assert "관점별 요약" not in crew.tasks[-1].expected_output
+
+
+# ── 2-1. 라운드 회의 (07 §5-3) — 발언·쟁점 추출은 스텁 ──
+
+import re as _re
+import threading as _th
+import time as _time
+
+
+class _Rec:
+    """발언 스텁. 호출을 (라운드, agent_id, 설명)으로 기록하고 '<id>-R<n>' 형태로 답한다."""
+    def __init__(self, fail=(), on_call=None, delay=None):
+        self.calls, self.fail, self.on_call, self.delay = [], set(fail), on_call, delay
+        self.lock = _th.Lock()
+
+    def __call__(self, aid, desc, expected):
+        m = _re.search(r"\[(\d)라운드 ·", desc)
+        r = 0 if aid == "doc-secretary" else int(m.group(1))  # 0 = 서기 최종 정리
+        with self.lock:
+            self.calls.append((r, aid, desc))
+        if self.on_call:
+            self.on_call(r, aid)
+        if self.delay:
+            _time.sleep(self.delay(aid))
+        if aid in self.fail and r == 1:
+            raise RuntimeError("ollama timeout")
+        return f"## 정리\n결정 완료" if r == 0 else f"{aid}-R{r} 발언"
+
+    def round(self, r):
+        return [a for rr, a, _ in self.calls if rr == r]
+
+
+def _issues_seq(*answers):
+    it = iter(answers)
+    return lambda _prompt: next(it)
+
+
+def t_route_interject_mention():
+    def boom(_):
+        raise AssertionError("@meeting은 LLM을 호출하면 안 된다")
+    r = D.route("@meeting 모바일 화면을 먼저 봐 주세요", llm_call=boom)
+    assert r["interject"] == "모바일 화면을 먼저 봐 주세요" and r["agents"] == [], r
+
+
+def t_interject_without_meeting_asks():
+    d = D.dispatch("@meeting 의견")
+    assert d.get("ask") and "진행 중인 회의가 없습니다" in d["ask"], d
+
+
+def t_round_meeting_flow():
+    rec = _Rec()
+    ext = _issues_seq(
+        json.dumps({"agreed": ["매직 링크"], "issues": [
+            {"topic": "세션 만료", "agents": ["qa-engineer", "backend-senior"]}]}),
+        json.dumps({"agreed": [], "issues": [{"topic": "세션 만료", "agents": ["qa-engineer", "없는놈"]}]}),
+    )
+    m = D.run_meeting("t1", [], "로그인 화면", "지시", design=True, speak=rec, extract=ext)
+    assert rec.round(1) == DESIGN_ORDER and rec.round(2) == DESIGN_ORDER, "R1·R2는 패널 전원, 순서 고정"
+    assert rec.round(3) == ["qa-engineer"], "R3는 남은 쟁점 관련자만(없는 id는 버린다)"
+    assert rec.round(0) == ["doc-secretary"], "서기 최종 정리 1회"
+    r1 = [d for r, _, d in rec.calls if r == 1]
+    assert all("-R1 발언" not in d for d in r1), "R1은 남의 발언을 보면 안 된다(독립 발언)"
+    assert all(D.DESIGN_PANEL[a] in d for (r, a, d) in rec.calls if r in (1, 2, 3)), "관점이 매 라운드 전달된다"
+    r2 = [d for r, _, d in rec.calls if r == 2]
+    assert all("frontend-senior-R1 발언" in d and "세션 만료" in d for d in r2), "R2는 R1 발언과 쟁점을 본다"
+    assert [lg.round for lg in m["rounds"]] == [1, 2, 3] and m["decisions"].startswith("## 정리")
+
+
+def t_round_meeting_stops_without_issues():
+    rec = _Rec()
+    m = D.run_meeting("t2", ["product-manager", "qa-engineer"], "x",
+                      speak=rec, extract=_issues_seq('{"agreed":["a"],"issues":[]}', '{"agreed":["a"],"issues":[]}'))
+    assert rec.round(3) == [] and len(m["rounds"]) == 2, "쟁점이 없으면 R3를 열지 않는다"
+
+
+def t_round_meeting_bad_json_ends():
+    rec = _Rec()
+    m = D.run_meeting("t3", ["product-manager", "qa-engineer"], "x",
+                      speak=rec, extract=lambda _p: "JSON 아님")
+    assert len(m["rounds"]) == 2 and rec.round(0) == ["doc-secretary"], "파싱 실패는 쟁점 없음 → 정리로 끝난다"
+    def boom(_p):
+        raise RuntimeError("ollama down")
+    m = D.run_meeting("t3b", ["product-manager", "qa-engineer"], "x", speak=_Rec(), extract=boom)
+    assert len(m["rounds"]) == 2, "추출 예외도 회의를 멈추지 않는다"
+
+
+def t_round_meeting_interjection_next_round():
+    def on_call(r, aid):
+        if r == 1 and aid == "product-manager":
+            assert D.interject("모바일 우선") == "t4"
+    rec = _Rec(on_call=on_call)
+    m = D.run_meeting("t4", ["product-manager", "qa-engineer"], "x", speak=rec,
+                      extract=lambda _p: '{"issues":[]}')
+    r2 = [d for r, _, d in rec.calls if r == 2]
+    assert all("모바일 우선" in d for d in r2), "회의 중 의견은 다음 라운드 맥락에 들어간다"
+    assert m["rounds"][1].notes == ["모바일 우선"]
+    assert D.interject("늦은 의견") is None, "회의가 끝나면 의견을 받지 않는다"
+
+
+def t_round_meeting_parallel_keeps_order():
+    ids = ["frontend-senior", "product-manager", "project-manager", "backend-senior"]
+    rec = _Rec(delay=lambda aid: {"frontend-senior": 0.15, "backend-senior": 0.0}.get(aid, 0.05))
+    m = D.run_meeting("t5", ids, "x", speak=rec, parallel=4, extract=lambda _p: '{"issues":[]}')
+    assert [u.agent_id for u in m["utterances"] if u.round == 1] == ids, "병렬이어도 발언 순서는 참석자 순서"
+
+
+def t_round_meeting_time_limit():
+    t = iter([0, 10_000, 10_000, 10_000])
+    rec = _Rec()
+    m = D.run_meeting("t6", ["product-manager", "qa-engineer"], "x", speak=rec,
+                      extract=lambda _p: '{"issues":[{"topic":"t","agents":["qa-engineer"]}]}',
+                      time_limit=60, clock=lambda: next(t))
+    assert len(m["rounds"]) == 1 and rec.round(0) == ["doc-secretary"], "시간 상한이면 바로 최종 정리"
+
+
+def t_round_meeting_failed_speaker_continues():
+    rec = _Rec(fail={"qa-engineer"})
+    m = D.run_meeting("t7", ["product-manager", "qa-engineer"], "x", speak=rec,
+                      extract=lambda _p: '{"issues":[]}')
+    r1 = [u for u in m["utterances"] if u.round == 1]
+    assert r1[1].error and not r1[1].text and r1[0].text, "실패한 발언만 비고 회의는 이어 간다"
+    md = D.build_round_transcript("x", m)
+    assert "발언 실패" in md and "## 1라운드 · 독립 발언" in md and "## 서기 정리" in md
+
+
+def t_round_meeting_needs_two():
+    try:
+        D.run_meeting("t8", ["qa-engineer"], "x", speak=_Rec(), extract=lambda _p: "{}")
+    except ValueError:
+        return
+    raise AssertionError("1명은 회의가 아니다")
+
+
 # ── 3. Crew 조립 — 참석자 수가 곧 모드 (07 §5) ──
 
 def t_solo_is_not_meeting():

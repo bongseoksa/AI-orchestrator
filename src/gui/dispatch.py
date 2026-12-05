@@ -3,14 +3,23 @@
 참석자 수가 곧 모드다:
   1명  → 채팅 답변. 회의록/결정사항 없음
   2명+ → 회의. 서기 Task 추가 + 문서 2건 생성 → 확인함
+  디자인 회의 → 고정 패널 5명 + 서기. `@design` 또는 라우터의 design 판정 (07 §5-2)
+
+회의(2명+)는 라운드 회의로 진행한다 (07 §5-3). 진행은 코드 규칙, 발언과 정리는 로컬 모델.
+회의 중 사용자 의견은 `@meeting 내용`으로 받아 다음 라운드에 넣는다.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
+import time
 import uuid
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -31,6 +40,20 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 MEETINGS_DIR = PROJECT_ROOT / "output" / "meetings"
 
 SECRETARY_ID = "doc-secretary"
+
+# ── 디자인 회의 (07 §5-2) ──
+# 화면·UI·UX 안건은 디자이너 에이전트 대신 아래 패널이 함께 논의한다.
+# 딕셔너리 순서가 곧 발언 순서다: 화면 제안 → 서비스 적합성 → 기능 UX → 데이터 → 검증.
+# 서기는 회의 규칙대로 마지막에 자동 참석해 진행 내용을 기록한다.
+DESIGN_TAG = "design"
+DESIGN_PANEL: dict[str, str] = {
+    "frontend-senior": "화면 관점, 사용자 관점에서 화면 구성과 상호작용을 구체적으로 제안한다",
+    "product-manager": "상품 전체의 일관성, 적합성, 목적성을 서비스 관점에서 검토한다",
+    "project-manager": "이 기능의 UX/UI를 사용자 관점에서 다듬는다(사용 흐름, 화면 상태, 예외 화면)",
+    "backend-senior": "데이터 관점에서 화면이 요구하는 데이터, API, 이벤트에 대한 대응 사항을 검토한다",
+    "qa-engineer": "TC, 기능 시나리오, 서비스 시나리오를 검토한다",
+}
+DESIGN_SECRETARY_FOCUS = "진행 내용을 기록한다. 참석자별 관점을 남기고 결정사항, 미결, 액션아이템을 정리한다"
 
 # 최근 대화 — 라우터 프롬프트에 주입. CrewAI Memory/벡터 DB 안 쓴다 (07 §11)
 _history: deque[str] = deque(maxlen=10)
@@ -122,11 +145,13 @@ def _router_prompt(text: str, cat: dict[str, dict]) -> str:
 - 단순 질문/단일 작업이면 agents에 1명만 넣는다.
 - 여러 관점의 논의·결정이 필요하면 2~4명을 넣는다 (그러면 회의가 된다).
 - {SECRETARY_ID}는 회의 시 자동 참석하므로 agents에 넣지 마라.
+- 화면, UI, UX, 디자인, 레이아웃을 정하거나 고치는 안건이면 "design": true로 둔다.
+  그러면 디자인 회의 패널이 자동 구성되므로 agents는 비워도 된다.
 - agenda는 회의/작업 제목이다. 20자 이내 한국어 명사구로 쓴다.
 - 판단이 불가능하면 agents를 빈 배열로 두고 ask에 되물을 질문을 넣는다.
 
 [출력 — JSON만. 설명·마크다운 금지]
-{{"agents": ["agent_id", ...], "agenda": "제목", "ask": null}}"""
+{{"agents": ["agent_id", ...], "agenda": "제목", "design": false, "ask": null}}"""
 
 
 def _extract_json(raw: str) -> dict | None:
@@ -141,14 +166,23 @@ def _extract_json(raw: str) -> dict | None:
 
 
 def route(text: str, llm_call: Callable[[str], str] | None = None) -> dict[str, Any]:
-    """메시지 → {agents, agenda, ask}. ask가 있으면 실행하지 않고 되묻는다."""
+    """메시지 → {agents, agenda, design, ask}. ask가 있으면 실행하지 않고 되묻는다."""
     cat = _catalog()
     valid = set(cat)
+
+    tags = _MENTION.findall(text)
+    if INTERJECT_TAG in tags:  # @meeting — 진행 중인 회의에 의견 추가. 새 실행이 아니다
+        note = _MENTION.sub("", text).strip()
+        return {"agents": [], "agenda": "", "design": False, "ask": None, "interject": note}
+
+    if DESIGN_TAG in tags:  # @design — 패널 고정, LLM 스킵
+        agenda = _MENTION.sub("", text).strip() or "디자인 회의"
+        return {"agents": list(DESIGN_PANEL), "agenda": trim(agenda), "design": True, "ask": None}
 
     mentioned = parse_mentions(text, valid)
     if mentioned:
         agenda = _MENTION.sub("", text).strip() or "지시"
-        return {"agents": mentioned, "agenda": trim(agenda), "ask": None}
+        return {"agents": mentioned, "agenda": trim(agenda), "design": False, "ask": None}
 
     if llm_call is None:
         llm = get_llm(DEFAULT_MODEL)
@@ -159,12 +193,16 @@ def route(text: str, llm_call: Callable[[str], str] | None = None) -> dict[str, 
     except Exception as e:
         return {"agents": [], "agenda": "", "ask": f"라우터 오류: {e}. 누구에게 시킬지 @멘션으로 지정해 주세요."}
 
+    agenda = trim(str((parsed or {}).get("agenda") or text))
+    if (parsed or {}).get("design") is True:
+        return {"agents": list(DESIGN_PANEL), "agenda": agenda, "design": True, "ask": None}
+
     agents = [a for a in (parsed or {}).get("agents", []) if a in valid and a != SECRETARY_ID]
     if not agents:
         ask = (parsed or {}).get("ask") or "누구에게 시킬까요? @멘션으로 지정해 주세요."
         return {"agents": [], "agenda": "", "ask": ask}
 
-    return {"agents": agents[:4], "agenda": trim(str((parsed or {}).get("agenda") or text)), "ask": None}
+    return {"agents": agents[:4], "agenda": agenda, "design": False, "ask": None}
 
 
 # ── Crew 조립 (07 §5) ──
@@ -202,7 +240,8 @@ REPO_HINT = (
 )
 
 
-def _task_for(aid: str, agent: Agent, agenda: str, instruction: str, ctx: str, first: bool = True) -> Task:
+def _task_for(aid: str, agent: Agent, agenda: str, instruction: str, ctx: str, first: bool = True,
+              focus: str = "") -> Task:
     """쓰기 권한이 있는 에이전트에겐 '의견'이 아니라 '실행'을 시킨다.
 
     지시 원문(instruction)을 그대로 넣는다. agenda는 40자 제목이라 조건·제약이
@@ -237,7 +276,8 @@ def _task_for(aid: str, agent: Agent, agenda: str, instruction: str, ctx: str, f
         description=(
             f"[안건] {agenda}\n{detail}{ctx}\n"
             f"당신은 '{agent.role}'로서 발언한다. 다른 직군을 흉내내지 마라.\n"
-            f"{turn}"
+            + (f"[이번 회의에서 당신이 맡은 관점] {focus}\n" if focus else "")
+            + f"{turn}"
             f"필요하면 read_file/list_directory로 레포를 직접 확인하라. 한국어로 답하라.\n"
             f"마크다운 제목(#)은 쓰지 말고 굵은 글씨와 불릿으로만 구조화하라."
         ),
@@ -247,9 +287,16 @@ def _task_for(aid: str, agent: Agent, agenda: str, instruction: str, ctx: str, f
 
 
 def build_crew(
-    agent_ids: list[str], agenda: str, instruction: str = "", context: str = ""
+    agent_ids: list[str], agenda: str, instruction: str = "", context: str = "", design: bool = False
 ) -> tuple[Crew, bool]:
-    """참석자 2명+ → 서기 Task를 마지막에 붙인다. 반환: (crew, is_meeting)"""
+    """참석자 2명+ → 서기 Task를 마지막에 붙인다. 반환: (crew, is_meeting)
+
+    design=True면 agent_ids를 무시하고 DESIGN_PANEL을 그 순서대로 쓴다.
+    지시 채팅의 회의는 이 한 바퀴 릴레이 대신 run_meeting(라운드 회의)을 쓴다.
+    이 함수의 회의 경로는 한 바퀴 Crew가 필요한 호출(테스트 등)을 위해 남겨 둔다.
+    """
+    if design:
+        agent_ids = list(DESIGN_PANEL)
     cat = _catalog()
     member_ids = [i for i in agent_ids if i in cat]
     members = [_make_agent(cat[i]) for i in member_ids]
@@ -260,7 +307,8 @@ def build_crew(
     ctx = f"\n[참고 맥락]\n{context}\n" if context else ""
 
     tasks = [
-        _task_for(aid, m, agenda, instruction, ctx, first=(i == 0))
+        _task_for(aid, m, agenda, instruction, ctx, first=(i == 0),
+                  focus=DESIGN_PANEL.get(aid, "") if design else "")
         for i, (aid, m) in enumerate(zip(member_ids, members))
     ]
 
@@ -272,15 +320,300 @@ def build_crew(
         Task(
             description=(
                 f"[안건] {agenda}\n"
-                f"위 참석자들의 논의에서 결정사항·미결·액션아이템을 추출하라.\n"
+                + (f"[디자인 회의 서기] {DESIGN_SECRETARY_FOCUS}\n"
+                   f"## 관점별 요약에는 참석자마다 한 줄씩, 그 사람이 낸 제안과 우려를 적어라.\n"
+                   if design else "")
+                + f"위 참석자들의 논의에서 결정사항·미결·액션아이템을 추출하라.\n"
                 f"논의에 없는 내용을 지어내지 마라. 한국어로 작성하라."
             ),
-            expected_output="## 결정사항 / ## 미결 / ## 액션아이템 3개 섹션의 마크다운",
+            expected_output=("## 관점별 요약 / ## 결정사항 / ## 미결 / ## 액션아이템 4개 섹션의 마크다운"
+                             if design else "## 결정사항 / ## 미결 / ## 액션아이템 3개 섹션의 마크다운"),
             agent=secretary,
             context=list(tasks),
         )
     )
     return Crew(agents=members + [secretary], tasks=tasks, process=Process.sequential, verbose=True), True
+
+
+# ── 라운드 회의 (07 §5-3) ──
+# 진행은 코드 규칙이 맡고, 로컬 모델은 발언과 쟁점 정리만 한다. LLM 진행자는 두지 않는다
+# (로컬 모델의 진행 판단이 흔들리면 같은 말이 되풀이된다).
+#   R1 독립 발언(서로 못 봄) → 서기 쟁점 추출 → R2 교차 토론(전원) → 서기 쟁점 추출
+#   → 쟁점이 남고 상한 미만이면 R3(쟁점 관련자만) → 서기 최종 정리
+# 병렬은 속도 설정일 뿐이다. MEETING_PARALLEL=1(순차)이어도 R1에는 남의 발언을 넘기지
+# 않으므로 '서로 안 보고 낸 의견'이라는 성격은 같다. OLLAMA_NUM_PARALLEL에 맞춰 올린다.
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
+MAX_ROUNDS = min(3, _env_int("MEETING_MAX_ROUNDS", 3))
+PARALLEL = _env_int("MEETING_PARALLEL", 1)
+TIME_LIMIT_SEC = _env_int("MEETING_TIME_LIMIT_SEC", 45 * 60)
+CTX_CLIP = 600  # 다른 참석자에게 넘길 때 발언 1건의 길이 상한. 전문은 회의록에 남는다
+FINAL_CLIP = 900  # 서기 최종 정리에 넘길 때의 상한
+ROUND_CHARS = {1: 900, 2: 600, 3: 400}  # 라운드별 발언 길이 지시
+ROUND_KIND = {1: "독립 발언", 2: "교차 토론", 3: "쟁점 토론"}
+INTERJECT_TAG = "meeting"
+
+_meeting_lock = threading.Lock()
+_active_meeting: str | None = None
+_notes: dict[str, list[str]] = {}
+
+
+def interject(note: str) -> str | None:
+    """진행 중인 회의에 사용자 의견을 넣는다. 반환: 회의 run_id, 회의가 없으면 None."""
+    with _meeting_lock:
+        if _active_meeting is None:
+            return None
+        _notes[_active_meeting].append(note)
+        return _active_meeting
+
+
+def _take_notes(run_id: str) -> list[str]:
+    with _meeting_lock:
+        taken, _notes[run_id] = _notes.get(run_id, []), []
+        return taken
+
+
+@dataclass
+class Utterance:
+    round: int
+    agent_id: str
+    role: str
+    text: str = ""
+    error: str | None = None
+
+
+@dataclass
+class RoundLog:
+    round: int
+    kind: str
+    speakers: list[str]
+    notes: list[str] = field(default_factory=list)
+    agreed: list[str] = field(default_factory=list)
+    issues: list[dict[str, Any]] = field(default_factory=list)
+
+
+def clip(s: str, n: int = CTX_CLIP) -> str:
+    s = (s or "").strip()
+    return s if len(s) <= n else s[:n].rstrip() + " …(이하 생략)"
+
+
+def _round_prompt(round_no: int, role: str, agenda: str, instruction: str, focus: str,
+                  prior: list[Utterance], issues: list[dict[str, Any]], notes: list[str]) -> str:
+    parts = [f"[안건] {agenda}"]
+    if instruction:
+        parts.append(f"[지시 원문]\n{instruction}")
+    if notes:
+        parts.append("[사용자 의견 — 회의 중 추가됨. 반드시 반영하라]\n" + "\n".join(f"- {n}" for n in notes))
+    parts.append(f"당신은 '{role}'로서 발언한다. 다른 직군을 흉내내지 마라.")
+    if focus:
+        parts.append(f"[이번 회의에서 당신이 맡은 관점] {focus}")
+    if round_no == 1:
+        parts.append("[1라운드 · 독립 발언] 다른 참석자의 의견은 아직 모른다. 안건에 대한 당신의 입장과 근거를 세우라.")
+    else:
+        said = [f"- {u.role}: {clip(u.text)}" for u in prior if u.text]
+        parts.append("[지난 라운드 발언]\n" + ("\n\n".join(said) or "(없음)"))
+        if issues:
+            parts.append("[서기가 정리한 쟁점]\n" + "\n".join(f"- {i['topic']}" for i in issues))
+        if round_no == 2:
+            parts.append("[2라운드 · 교차 토론] 쟁점마다 동의 또는 반박을 먼저 한 줄로 밝히고, "
+                         "당신 역할에서만 나올 근거를 더하라. 남의 발언을 요약하거나 되풀이하지 마라.")
+        else:
+            parts.append("[3라운드 · 쟁점 토론] 남은 쟁점마다 최종 입장을 밝혀라: "
+                         "수용 / 조건부 수용(조건을 적는다) / 반대(대안을 적는다).")
+    parts.append(f"{ROUND_CHARS.get(round_no, 600)}자 이내, 한국어. 마크다운 제목(#) 없이 굵은 글씨와 불릿만 쓴다. "
+                 f"필요하면 read_file/list_directory로 레포를 직접 확인하라.")
+    return "\n\n".join(parts)
+
+
+def _issues_prompt(agenda: str, utts: list[Utterance], members: dict[str, str]) -> str:
+    roster = "\n".join(f"- {aid}: {role}" for aid, role in members.items())
+    said = "\n\n".join(f"[{u.agent_id}] {clip(u.text, FINAL_CLIP)}" for u in utts if u.text)
+    return f"""당신은 회의 서기다. 이번 라운드 발언에서 합의된 것과 쟁점을 뽑는다.
+
+[안건] {agenda}
+
+[참석자]
+{roster}
+
+[이번 라운드 발언]
+{said}
+
+[규칙]
+- 쟁점은 참석자 의견이 갈렸거나 결론이 나지 않은 것만 넣는다. 최대 3개.
+- 쟁점마다 그 쟁점에 의견을 낸 참석자 id를 agents에 넣는다(위 목록의 id만).
+- 발언에 없는 내용을 지어내지 마라.
+
+[출력 — JSON만. 설명·마크다운 금지]
+{{"agreed": ["합의 1", ...], "issues": [{{"topic": "쟁점", "agents": ["agent_id", ...]}}]}}"""
+
+
+def parse_issues(raw: str, valid: set[str]) -> tuple[list[str], list[dict[str, Any]]]:
+    """서기 응답 → (합의, 쟁점). 파싱 실패는 '쟁점 없음'으로 본다 — 회의가 끝없이 돌지 않게."""
+    d = _extract_json(raw) or {}
+    agreed = [str(a).strip() for a in d.get("agreed", []) if str(a).strip()] if isinstance(d.get("agreed"), list) else []
+    issues = []
+    for it in d.get("issues", []) if isinstance(d.get("issues"), list) else []:
+        if not isinstance(it, dict) or not str(it.get("topic", "")).strip():
+            continue
+        agents = [a for a in it.get("agents", []) if a in valid] if isinstance(it.get("agents"), list) else []
+        issues.append({"topic": str(it["topic"]).strip(), "agents": agents})
+    return agreed[:10], issues[:3]
+
+
+def _final_prompt(agenda: str, design: bool, utts: list[Utterance], logs: list[RoundLog]) -> str:
+    body = []
+    for lg in logs:
+        body.append(f"[{lg.round}라운드 · {lg.kind}]")
+        body += [f"- {u.role}: {clip(u.text, FINAL_CLIP)}" for u in utts if u.round == lg.round and u.text]
+        if lg.notes:
+            body += [f"- (사용자 의견) {n}" for n in lg.notes]
+    open_issues = logs[-1].issues if logs else []
+    return (
+        f"[안건] {agenda}\n"
+        + (f"[디자인 회의 서기] {DESIGN_SECRETARY_FOCUS}\n"
+           f"## 관점별 요약에는 참석자마다 한 줄씩, 그 사람이 낸 제안과 우려를 적어라.\n" if design else "")
+        + "\n[회의 발언]\n" + "\n".join(body)
+        + ("\n\n[마지막까지 남은 쟁점]\n" + "\n".join(f"- {i['topic']}" for i in open_issues) if open_issues else "")
+        + "\n\n위 라운드 회의에서 결정사항·미결·액션아이템을 정리하라. 라운드를 거치며 바뀐 입장은 마지막 입장을 따른다. "
+          "끝까지 합의되지 않은 쟁점은 미결에 넣는다. 논의에 없는 내용을 지어내지 마라. 한국어로 작성하라."
+    )
+
+
+def _speak_with_crewai(cat: dict[str, dict[str, Any]]) -> Callable[[str, str, str], str]:
+    def speak(aid: str, description: str, expected: str) -> str:
+        agent = _make_agent(cat[aid])
+        task = Task(description=description, expected_output=expected, agent=agent)
+        return str(Crew(agents=[agent], tasks=[task], process=Process.sequential, verbose=True).kickoff()).strip()
+    return speak
+
+
+def run_meeting(
+    run_id: str,
+    agent_ids: list[str],
+    agenda: str,
+    instruction: str = "",
+    design: bool = False,
+    *,
+    speak: Callable[[str, str, str], str] | None = None,
+    extract: Callable[[str], str] | None = None,
+    emit: Callable[..., None] | None = None,
+    max_rounds: int = MAX_ROUNDS,
+    parallel: int = PARALLEL,
+    time_limit: float = TIME_LIMIT_SEC,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """라운드 회의 1건. 반환: {utterances, rounds, decisions}.
+
+    speak(agent_id, description, expected) / extract(prompt)는 바꿔 끼울 수 있다
+    (기본: 로컬 모델 CrewAI 발언 / 로컬 모델 직접 호출). 테스트는 스텁을 넣는다.
+    """
+    global _active_meeting
+    if design:
+        agent_ids = list(DESIGN_PANEL)
+    cat = _catalog()
+    ids = [i for i in agent_ids if i in cat and i != SECRETARY_ID]
+    if len(ids) < 2:
+        raise ValueError(f"회의는 참석자 2명 이상이어야 한다: {agent_ids}")
+    roles = {i: cat[i].get("role", i) for i in ids}
+    speak = speak or _speak_with_crewai(cat)
+    if extract is None:
+        llm = get_llm(HIGH_PERF_MODEL)
+        extract = lambda p: str(llm.call(p))  # noqa: E731
+    emit = emit or (lambda *a, **k: None)
+    focus = {i: (DESIGN_PANEL.get(i, "") if design else "") for i in ids}
+
+    with _meeting_lock:
+        _active_meeting = run_id
+        _notes[run_id] = []
+
+    utts: list[Utterance] = []
+    logs: list[RoundLog] = []
+    t0 = clock()
+    issues: list[dict[str, Any]] = []
+    prior: list[Utterance] = []
+    try:
+        for r in range(1, max(1, min(max_rounds, 3)) + 1):
+            if r == 3 and not issues:
+                break
+            if r > 1 and clock() - t0 > time_limit:
+                emit("meeting.notice", text=f"시간 상한({int(time_limit // 60)}분)에 닿아 최종 정리로 넘어갑니다.")
+                break
+            related = {a for i in issues for a in i["agents"]}
+            speakers = ids if r < 3 else ([i for i in ids if i in related] or ids)
+            notes = _take_notes(run_id)
+            log = RoundLog(r, ROUND_KIND[r], speakers, notes)
+            emit("meeting.round", text=f"{r}라운드 {ROUND_KIND[r]} — {', '.join(roles[i] for i in speakers)}"
+                 + (f" (사용자 의견 {len(notes)}건 반영)" if notes else ""))
+
+            def one(aid: str, r: int = r, notes: list[str] = notes) -> Utterance:
+                if r == 1 and aid in WRITER_IDS:  # 코드젠은 1라운드에서 실행을 맡는다(기존 회의와 같다)
+                    t = _task_for(aid, _make_agent(cat[aid]), agenda, instruction, "", focus=focus[aid])
+                    desc, expected = t.description, t.expected_output
+                else:
+                    desc = _round_prompt(r, roles[aid], agenda, instruction, focus[aid], prior, issues, notes)
+                    expected = "입장과 근거 (지난 라운드와 중복 없이)"
+                try:
+                    return Utterance(r, aid, roles[aid], speak(aid, desc, expected))
+                except Exception as e:  # 한 사람이 실패해도 회의는 이어 간다
+                    emit("agent.error", agent=roles[aid], error=f"{r}라운드 발언 실패: {e}")
+                    return Utterance(r, aid, roles[aid], "", str(e))
+
+            with ThreadPoolExecutor(max_workers=max(1, parallel), thread_name_prefix="meeting") as ex:
+                round_utts = list(ex.map(one, speakers))  # 순서는 speakers 순서로 유지된다
+            if not any(u.text for u in round_utts):
+                raise RuntimeError(f"{r}라운드 발언이 모두 실패했습니다: {round_utts[0].error}")
+            utts += round_utts
+            prior = [u for u in round_utts if u.text]
+
+            if r < max_rounds:
+                try:
+                    log.agreed, issues = parse_issues(extract(_issues_prompt(agenda, prior, roles)), set(ids))
+                except Exception as e:
+                    emit("meeting.notice", text=f"쟁점 정리에 실패해 쟁점 없음으로 봅니다: {e}")
+                    log.agreed, issues = [], []
+                log.issues = issues
+                emit("meeting.issues", text=(
+                    f"{r}라운드 정리 — 합의 {len(log.agreed)}건, 쟁점 {len(issues)}건"
+                    + "".join(f"\n· 쟁점: {i['topic']}" for i in issues)))
+            logs.append(log)
+
+        final = speak(
+            SECRETARY_ID, _final_prompt(agenda, design, utts, logs),
+            "## 관점별 요약 / ## 결정사항 / ## 미결 / ## 액션아이템 4개 섹션의 마크다운" if design
+            else "## 결정사항 / ## 미결 / ## 액션아이템 3개 섹션의 마크다운",
+        )
+    finally:
+        with _meeting_lock:
+            _active_meeting = None
+            _notes.pop(run_id, None)
+    return {"utterances": utts, "rounds": logs, "decisions": final, "agent_ids": ids}
+
+
+def build_round_transcript(agenda: str, meeting: dict[str, Any]) -> str:
+    """라운드 회의록. LLM 안 쓴다 — 발언 원문 무절단 (D8)."""
+    cat = _catalog()
+    roles = [cat[i].get("role", i) for i in meeting["agent_ids"]]
+    lines = [f"# {agenda}", "", f"- **일시**: {datetime.now():%Y-%m-%d %H:%M}",
+             f"- **참석자**: {', '.join(roles)}", f"- **진행**: 라운드 {len(meeting['rounds'])}회", "", "## 진행 경과", ""]
+    for lg in meeting["rounds"]:
+        lines.append(f"- {lg.round}라운드 {lg.kind}: {', '.join(cat[i].get('role', i) for i in lg.speakers)}")
+        lines += [f"  - 사용자 의견: {n}" for n in lg.notes]
+        lines += [f"  - 쟁점: {i['topic']}" for i in lg.issues]
+    lines += ["", "## 발언 전문", ""]
+    for lg in meeting["rounds"]:
+        lines += [f"## {lg.round}라운드 · {lg.kind}", ""]
+        for u in meeting["utterances"]:
+            if u.round == lg.round:
+                lines += ["---", "", f"### {u.role}", "",
+                          _demote(u.text) if u.text else f"_(발언 실패: {u.error})_", ""]
+    lines += ["---", "", "## 서기 정리", "", _demote(str(meeting["decisions"]).strip()), ""]
+    return "\n".join(lines)
 
 
 # ── 회의록 조립 (07 §6) — LLM 안 쓴다. task 출력 원문 = 속기록 (D8 무절단) ──
@@ -329,28 +662,40 @@ def dispatch(text: str, on_event: Callable[[str, dict], None] | None = None) -> 
     decision = route(text)
     if decision["ask"]:
         return {"ask": decision["ask"]}
+    if "interject" in decision:
+        if not decision["interject"]:
+            return {"ask": "회의에 보탤 의견을 @meeting 뒤에 써 주세요."}
+        rid = interject(decision["interject"])
+        if rid is None:
+            return {"ask": "진행 중인 회의가 없습니다. 회의가 열린 뒤 @meeting으로 의견을 보내 주세요."}
+        return {"interjected": rid, "note": decision["interject"]}
 
     _history.append(f"사용자: {text}")
-    agent_ids, agenda = decision["agents"], decision["agenda"]
+    agent_ids, agenda, design = decision["agents"], decision["agenda"], decision.get("design", False)
     instruction = _MENTION.sub("", text).strip()  # 멘션만 뺀 지시 원문 — 절단하지 않는다
     run_id = f"chat_{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:6]}"
 
     def _run() -> Any:
-        crew, is_meeting = build_crew(agent_ids, agenda, instruction)
+        if design or len(agent_ids) >= 2:
+            from src.gui.listener import gui_listener
+            with gui_listener.meeting_scope(run_id, f"회의: {agenda}"):
+                m = run_meeting(run_id, agent_ids, agenda, instruction, design, emit=gui_listener.emit)
+            _history.append(f"결과({agenda}): {str(m['decisions'])[:200]}")
+            _save_meeting_docs(run_id, agenda, build_round_transcript(agenda, m), str(m["decisions"]), on_event)
+            return m["decisions"]
+        crew, _ = build_crew(agent_ids, agenda, instruction)
         result = crew.kickoff()
         _history.append(f"결과({agenda}): {str(result)[:200]}")
-        if is_meeting:
-            _save_meeting_docs(run_id, agenda, agent_ids, result, on_event)
         return result
 
-    return {"run_id": run_id, "agents": agent_ids, "agenda": agenda, "run": _run}
+    return {"run_id": run_id, "agents": agent_ids, "agenda": agenda, "design": design, "run": _run}
 
 
 def _save_meeting_docs(
     run_id: str,
     agenda: str,
-    agent_ids: list[str],
-    result: Any,
+    transcript: str,
+    decisions: str,
     on_event: Callable[[str, dict], None] | None,
 ) -> None:
     """초안 2건 저장 + 확인함 등록. 노션 쓰기는 승인 후 (CLAUDE.md 2단계 규칙)."""
@@ -362,8 +707,8 @@ def _save_meeting_docs(
 
     docs = []
     for kind, body in (
-        ("회의록", build_transcript(agenda, agent_ids, result)),
-        ("결정사항", f"# {agenda} — 결정사항\n\n- **일시**: {date}\n\n{str(result).strip()}\n"),
+        ("회의록", transcript),
+        ("결정사항", f"# {agenda} — 결정사항\n\n- **일시**: {date}\n\n{decisions.strip()}\n"),
     ):
         name = doc_name(date, agenda, kind, taken)
         taken.add(name)

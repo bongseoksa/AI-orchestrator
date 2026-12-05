@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import sys
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import IO, Any
@@ -74,6 +76,33 @@ class GUIEventListener(BaseEventListener):
         self._jsonl: IO[str] | None = None
         # 외부에서 주입 가능 (GM1+: bus.broadcast)
         self._broadcast: Any = None
+        # 라운드 회의 범위 (dispatch.run_meeting). 회의는 발언마다 작은 Crew를 (병렬로) 돌린다.
+        # 범위 안에서는 하위 Crew의 시작·완료를 내보내지 않고, 모든 이벤트를 회의 하나의
+        # run_id·crew로 묶는다 — 하위 Crew가 _run_id/_crew_name을 서로 덮어쓰지 않게 한다.
+        self._scope: tuple[str, str] | None = None
+
+    @contextmanager
+    def meeting_scope(self, run_id: str, name: str) -> Iterator[None]:
+        """회의 1건을 crew.started → (발언 이벤트들) → crew.completed/failed 하나로 묶는다."""
+        self._scope = (run_id, name)
+        self._run_id, self._crew_name, self._crew_start = run_id, name, datetime.now()
+        self._open_session(run_id)
+        self._emit(self._make("crew.started"))
+        try:
+            yield
+        except Exception as e:
+            self._emit(self._make("crew.failed", payload=OfficePayload(error=str(e))))
+            raise
+        else:
+            elapsed = (datetime.now() - self._crew_start).total_seconds()
+            self._emit(self._make("crew.completed", payload=OfficePayload(elapsed_sec=elapsed)))
+        finally:
+            self._scope = None
+            self._close_session()
+
+    def emit(self, type_: str, text: str | None = None, error: str | None = None, **kwargs: Any) -> None:
+        """CrewAI 밖의 이벤트(회의 라운드, 쟁점 등)를 같은 경로로 내보낸다."""
+        self._emit(self._make(type_, payload=OfficePayload(text=text, error=error), **kwargs))
 
     def _emit(self, event: OfficeEvent) -> None:
         """OfficeEvent를 콘솔 + JSONL + (향후) WebSocket으로 방출."""
@@ -118,6 +147,8 @@ class GUIEventListener(BaseEventListener):
 
         @crewai_event_bus.on(CrewKickoffStartedEvent)
         def on_crew_start(source: Any, event: CrewKickoffStartedEvent) -> None:
+            if self._scope:
+                return  # 회의 안의 발언용 Crew — 회의 범위가 시작을 이미 알렸다
             self._crew_name = getattr(event, "crew_name", None) or "unknown"
             self._run_id = f"{self._crew_name}_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
             self._crew_start = datetime.now()
@@ -129,6 +160,8 @@ class GUIEventListener(BaseEventListener):
 
         @crewai_event_bus.on(CrewKickoffCompletedEvent)
         def on_crew_done(source: Any, event: CrewKickoffCompletedEvent) -> None:
+            if self._scope:
+                return
             elapsed = None
             if self._crew_start:
                 elapsed = (datetime.now() - self._crew_start).total_seconds()
@@ -144,6 +177,8 @@ class GUIEventListener(BaseEventListener):
 
         @crewai_event_bus.on(CrewKickoffFailedEvent)
         def on_crew_fail(source: Any, event: CrewKickoffFailedEvent) -> None:
+            if self._scope:
+                return  # 발언 실패는 회의가 agent.error로 알리고 계속 진행한다
             self._emit(self._make(
                 "crew.failed",
                 payload=OfficePayload(error=str(event.error)),
@@ -249,8 +284,10 @@ class GUIEventListener(BaseEventListener):
         @crewai_event_bus.on(LLMCallCompletedEvent)
         def on_llm_done(source: Any, event: LLMCallCompletedEvent) -> None:
             usage = event.usage or {}
+            # agent를 채워야 프론트가 에이전트별 토큰을 셀 수 있다. 이벤트에 정보가 없으면 None.
             self._emit(self._make(
                 "llm.completed",
+                agent=_agent_label(event),
                 payload=OfficePayload(
                     text=str(event.response) if event.response else None,  # 무절단
                     tokens={
@@ -264,6 +301,7 @@ class GUIEventListener(BaseEventListener):
         def on_llm_fail(source: Any, event: LLMCallFailedEvent) -> None:
             self._emit(self._make(
                 "llm.failed",
+                agent=_agent_label(event),
                 payload=OfficePayload(error=str(event.error)),
             ))
 

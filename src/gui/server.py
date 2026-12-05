@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from src.gui import review
-from src.gui.bus import event_bus
+from src.gui.bus import CLOSE_SENTINEL, event_bus
 from src.gui.events import OfficeEvent, OfficePayload
 from src.gui.roster import load_roster
 from src.gui.runner import crew_runner
@@ -98,15 +98,30 @@ def post_message(text: str = Body(..., embed=True)) -> dict[str, Any]:
 
     _emit("user.message", text=text)
     d = dispatch(text, on_event=lambda t, p: _emit(t, **p))
+    if d.get("interjected"):
+        _emit("meeting.interjection", run_id=d["interjected"],
+              text=f"다음 라운드에 반영합니다: {d['note']}")
+        return {"interjected": d["interjected"]}
     if d.get("ask"):
         _emit("router.decided", text=d["ask"])
         return {"ask": d["ask"]}
 
-    mode = "회의" if len(d["agents"]) >= 2 else "작업"
+    mode = "디자인 회의" if d.get("design") else ("회의" if len(d["agents"]) >= 2 else "작업")
     _emit("router.decided", run_id=d["run_id"],
           text=f"[{mode}] {d['agenda']} — {', '.join(d['agents'])}")
     crew_runner.run(d["agenda"], d["run"], run_id=d["run_id"])
     return {"run_id": d["run_id"], "agents": d["agents"], "agenda": d["agenda"], "mode": mode}
+
+
+# ── 재접속 복원 ──
+
+@app.get("/api/events")
+async def get_events(since: int = 0, epoch: str | None = None) -> dict[str, Any]:
+    """최근 이벤트 줄(OfficeEvent JSON 문자열). 새로고침·재접속 시 화면을 다시 쌓는 데 쓴다.
+
+    async로 둔다 — 버퍼는 이벤트 루프 스레드에서 쓰이므로 같은 스레드에서 읽어야 안전하다.
+    """
+    return event_bus.since(max(0, since), epoch)
 
 
 # ── 확인함 (07 §7) ──
@@ -140,6 +155,10 @@ async def ws_office(ws: WebSocket) -> None:
     try:
         while True:
             line = await q.get()
+            if line == CLOSE_SENTINEL:
+                # 따라오지 못해 버스에서 떨어진 클라이언트 — 닫아서 재접속(+복원)을 유도한다
+                await ws.close(code=1013)
+                break
             await ws.send_text(line)
     except (WebSocketDisconnect, Exception):
         pass

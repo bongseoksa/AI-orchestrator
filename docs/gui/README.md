@@ -64,6 +64,8 @@ CrewAI 이벤트 버스
 | [`03-roadmap.md`](03-roadmap.md) | 단계별 마일스톤, 리스크, 미결정 사항 |
 | [`04-references.md`](04-references.md) | 벤치마크한 오픈소스 "AI 에이전트 사무실" 사례 정리(웹서치) |
 | [`05-human-review-and-docs.md`](05-human-review-and-docs.md) | **사람 확인함**(승인·처리) + **작업결과문서·회의록 조회** 기능 스펙 |
+| [`07-chat-and-meeting.md`](07-chat-and-meeting.md) | 지시 채팅, 라우터, 라운드 회의, 디자인 회의 패널 |
+| [`08-ui-migration.md`](08-ui-migration.md) | 화면 개편 B안 채택 기록, 화면 컨셉(AI / 픽셀아트) 설정 |
 
 > 관련 문서: [`../design-secretary-meeting-notes.md`](../design-secretary-meeting-notes.md) —
 > 서기에이전트 회의록 "정리 요약 + 속기록" 보완 설계 (회의록 조회 05 §B의 발언 원문 소스).

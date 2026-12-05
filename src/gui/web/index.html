@@ -3,71 +3,215 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AI Interview Office</title>
+<meta name="color-scheme" content="dark light">
+<title>에이전트 사무실</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="/static/office.css">
+<script>
+  // 첫 페인트 전에 테마·컨셉·글자 크기를 적용한다 — 모듈 로드 뒤에 바꾸면 화면이 한 번 번쩍인다.
+  document.documentElement.dataset.concept = 'ai';
+  try {
+    if (localStorage.getItem('concept') === 'pixel') document.documentElement.dataset.concept = 'pixel';
+    if (localStorage.getItem('theme') === 'light') document.documentElement.classList.add('light');
+    const fs = parseInt(localStorage.getItem('msgFont'), 10);
+    if (fs >= 12 && fs <= 20) document.documentElement.style.setProperty('--msg-size', fs + 'px');
+  } catch (_) {}
+</script>
 </head>
 <body>
+<a class="skip-link" href="#composer-input">지시 입력으로 건너뛰기</a>
 
-<div id="header">
-  <h1>AI Interview Office</h1>
-  <span class="stat" id="timer"></span>
-  <span class="stat" id="tokens"></span>
-  <span class="stat" id="queue"></span>
-  <span class="stat" id="conn-status">connecting...</span>
-  <button onclick="toggleTheme()" style="margin-left:auto;background:none;border:1px solid var(--dim);color:var(--dim);border-radius:4px;padding:2px 8px;font-size:11px;cursor:pointer;font-family:inherit" id="theme-btn">Light</button>
-</div>
-
-<div id="main">
-  <div id="floor">
-    <!-- 방·복도·문은 office.js의 ZONES 좌표에서 그린다. 여기엔 빈 층만 둔다. -->
-    <div id="floorplan">
-      <div id="meeting-info"><div class="mi-crew" id="meeting-crew">No active crew</div></div>
-      <div id="agent-layer"></div>
-    </div>
+<header id="topbar">
+  <div class="tb-left">
+    <span id="conn" class="conn" data-state="connecting">
+      <span class="conn-dot" aria-hidden="true"></span><span id="conn-text">연결 중</span>
+    </span>
+    <h1>에이전트 사무실</h1>
   </div>
-  <div id="messenger">
-    <div id="messenger-header">
-      <h3>Office Messenger</h3>
-      <div class="font-controls">
-        <button onclick="changeFontSize(-1)">A-</button>
-        <button onclick="changeFontSize(1)">A+</button>
+
+  <div class="tb-right">
+    <span class="tb-stat" id="queue-stat" title="실행 대기열">대기 <b class="num" id="queue-n">0</b>건</span>
+    <span class="tb-stat" title="이번 세션 누적 토큰">토큰 <b class="num" id="tokens-n">0</b></span>
+    <button type="button" class="tb-btn" id="errors-btn" data-count="0" aria-describedby="errors-desc">
+      <svg class="glyph" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1 11 10.5H1Z"/></svg>
+      오류 <b class="num" id="errors-n">0</b>
+    </button>
+    <span id="errors-desc" hidden>누르면 메신저에서 오류만 봅니다</span>
+    <button type="button" class="tb-btn attn" id="review-btn" data-count="0" aria-haspopup="dialog">
+      확인함 <b class="num" id="review-n">0</b>
+    </button>
+    <button type="button" class="tb-btn quiet" id="theme-btn" aria-pressed="false">밝은 화면</button>
+    <button type="button" class="tb-btn quiet" id="settings-btn" aria-haspopup="dialog">설정</button>
+  </div>
+  <div id="error-flash" aria-hidden="true"></div>
+</header>
+
+<main id="layout">
+  <section id="office" aria-label="사무실">
+    <div id="floor-wrap">
+      <div id="floorplan">
+        <div id="agent-layer"></div>
+      </div>
+      <div class="sheet-foot">
+        <ul class="legend" aria-label="상태 범례">
+          <li><i class="st-glyph" data-st="idle" aria-hidden="true"></i>대기</li>
+          <li><i class="st-glyph" data-st="working" aria-hidden="true"></i>작업</li>
+          <li><i class="st-glyph" data-st="speaking" aria-hidden="true"></i>발화</li>
+          <li><i class="st-glyph" data-st="tool" aria-hidden="true"></i>도구 사용</li>
+          <li><i class="st-glyph" data-st="error" aria-hidden="true"></i>오류</li>
+        </ul>
+        <!-- 도면 표제란 — 지금 이 층에서 진행 중인 일 -->
+        <dl id="title-block" data-state="idle">
+          <div><dt>진행</dt><dd id="tbk-run">없음</dd></div>
+          <div><dt>상태</dt><dd id="tbk-state">대기 중인 지시가 없습니다</dd></div>
+          <div><dt>경과</dt><dd class="num" id="tbk-time">-</dd></div>
+        </dl>
       </div>
     </div>
-    <div id="msg-list">
+
+    <section id="board" aria-labelledby="board-title">
+      <div class="board-head">
+        <h2 id="board-title">현황판</h2>
+        <span class="board-sum" id="board-sum"></span>
+      </div>
+      <div class="board-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col" class="c-st">상태</th>
+              <th scope="col" class="c-name">이름</th>
+              <th scope="col" class="c-doing">하는 일</th>
+              <th scope="col" class="c-num">완료</th>
+              <th scope="col" class="c-tok">토큰</th>
+              <th scope="col" class="c-num">오류</th>
+            </tr>
+          </thead>
+          <tbody id="board-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div id="crewbar">
+      <span class="crewbar-label" id="crewbar-label">크루 바로 실행</span>
+      <div class="crewbar-list" id="crew-buttons" role="group" aria-labelledby="crewbar-label"></div>
+    </div>
+  </section>
+
+  <section id="messenger" aria-labelledby="msg-title">
+    <div class="msg-head">
+      <h2 id="msg-title">메신저</h2>
+      <div class="filters" role="radiogroup" aria-label="메시지 종류">
+        <button type="button" role="radio" aria-checked="true" data-filter="all">전체</button>
+        <button type="button" role="radio" aria-checked="false" data-filter="talk">대화</button>
+        <button type="button" role="radio" aria-checked="false" data-filter="thought">생각</button>
+        <button type="button" role="radio" aria-checked="false" data-filter="tool">도구</button>
+        <button type="button" role="radio" aria-checked="false" data-filter="run">진행</button>
+        <button type="button" role="radio" aria-checked="false" data-filter="error">오류</button>
+      </div>
+      <div class="font-ctl">
+        <button type="button" id="font-down" aria-label="메시지 글자 작게">가−</button>
+        <button type="button" id="font-up" aria-label="메시지 글자 크게">가+</button>
+      </div>
+    </div>
+    <div id="agent-filter" hidden>
+      <span id="agent-filter-text"></span>
+      <button type="button" id="agent-filter-clear">모두 보기</button>
+    </div>
+    <div id="conn-banner" hidden>
+      <span id="conn-banner-text"></span>
+      <button type="button" id="reconnect-now">지금 다시 연결</button>
+    </div>
+
+    <div id="msg-scroll" tabindex="0" aria-label="메시지 목록">
+      <div id="msg-trimmed" hidden></div>
+      <ol id="msg-list"></ol>
       <div id="msg-empty">
-        <div class="me-title">사내 메신저처럼 지시하세요</div>
-        <p>담당자를 정하면 <b>작업</b>, 여러 명을 부르면 <b>회의</b>가 됩니다.<br>
-           회의가 끝나면 회의록과 결정사항 초안이 올라오고, 승인하면 노션에 기록됩니다.</p>
+        <p class="me-title">사내 메신저처럼 지시하세요.</p>
+        <p>담당자를 한 명 부르면 <b>작업</b>, 여러 명을 부르면 <b>회의</b>가 됩니다.
+          회의가 끝나면 회의록과 결정사항 초안이 확인함에 올라옵니다.</p>
+        <p class="me-eg">예: <code>@backend-senior @qa-engineer 결제 API 에러 처리 방식 정해줘</code></p>
+        <p>화면이나 UX를 정할 때는 <code>@design</code>으로 디자인 회의를 엽니다.
+          회의가 도는 동안 <code>@meeting 의견</code>을 보내면 다음 라운드에 반영됩니다.</p>
       </div>
     </div>
-    <button id="scroll-btn" onclick="scrollToBottom()">Latest</button>
-    <div id="composer">
-      <div id="mention-pop"></div>
-      <textarea id="composer-input" rows="1" placeholder="지시를 입력하세요.  @ 로 담당자를 지정합니다."></textarea>
-      <button id="composer-send" onclick="sendMessage()">
-        <span class="cs-label">보내기</span><span class="cs-hint">Enter</span>
-      </button>
-    </div>
+    <button type="button" id="new-msgs" hidden>새 메시지 <span id="new-msgs-n">0</span>개</button>
+
+    <form id="composer" autocomplete="off">
+      <div id="mention-pop" role="listbox" aria-label="담당자" hidden></div>
+      <label for="composer-input" class="sr-only">지시 내용</label>
+      <textarea id="composer-input" rows="1"
+        placeholder="지시를 입력하세요. @로 담당자를 지정합니다."
+        aria-describedby="composer-hint composer-note"
+        aria-autocomplete="list" aria-controls="mention-pop" aria-expanded="false"></textarea>
+      <button type="submit" id="composer-send">보내기</button>
+      <p id="composer-hint" class="composer-hint">Enter로 보내기, Shift+Enter로 줄바꿈</p>
+      <p id="composer-note" class="composer-note" role="status" aria-live="polite"></p>
+    </form>
+  </section>
+</main>
+
+<!-- 확인함: 승인을 기다리는 회의 문서 -->
+<dialog id="review-dialog" class="sheet-dialog" aria-labelledby="review-title">
+  <div class="dlg-head">
+    <h2 id="review-title">확인함</h2>
+    <button type="button" class="dlg-close" data-close aria-label="확인함 닫기">닫기</button>
   </div>
-</div>
+  <p class="dlg-sub">승인하면 노션 '에이전트 회의록' 아래에 페이지로 올라갑니다. 반려하면 초안 파일을 지웁니다.</p>
+  <div id="review-list"></div>
+</dialog>
 
-<div id="dashboard" class="collapsed">
-  <div id="dash-header" onclick="toggleDashboard()">
-    <h3>Agent Dashboard <span id="dash-summary" class="dash-summary"></span></h3>
-    <button class="toggle-btn" id="dash-toggle">Expand</button>
+<!-- 문서 미리보기 -->
+<dialog id="preview-dialog" class="doc-dialog" aria-labelledby="preview-title">
+  <div class="dlg-head">
+    <h2 id="preview-title">미리보기</h2>
+    <button type="button" class="dlg-close" data-close aria-label="미리보기 닫기">닫기</button>
   </div>
-  <div id="dash-cards"></div>
-</div>
+  <div id="preview-body"></div>
+</dialog>
 
-<div id="controls">
-  <span class="ctrl-label">프리셋</span>
-</div>
+<!-- 에이전트 프로필 -->
+<dialog id="agent-dialog" class="doc-dialog narrow" aria-labelledby="agent-title">
+  <div class="dlg-head">
+    <h2 id="agent-title"></h2>
+    <button type="button" class="dlg-close" data-close aria-label="프로필 닫기">닫기</button>
+  </div>
+  <div id="agent-body"></div>
+</dialog>
 
-<div id="modal-overlay" onclick="if(event.target===this)closeModal()">
-  <div class="profile-modal" id="profile-modal"></div>
-</div>
-<div id="error-vignette"></div>
+<!-- 설정: 화면 컨셉, 밝기 -->
+<dialog id="settings-dialog" class="doc-dialog narrow" aria-labelledby="settings-title">
+  <div class="dlg-head">
+    <h2 id="settings-title">설정</h2>
+    <button type="button" class="dlg-close" data-close aria-label="설정 닫기">닫기</button>
+  </div>
+  <div class="settings-body">
+    <fieldset class="opt-set">
+      <legend>화면 컨셉</legend>
+      <label class="concept-opt">
+        <input type="radio" name="concept" value="ai">
+        <span class="co-prev ai" aria-hidden="true"><span class="ag-disc">PM<i class="st-glyph" data-st="working"></i></span></span>
+        <span class="co-text"><b>AI</b><span>도면 위 표식으로 상태를 읽는 관제 화면</span></span>
+      </label>
+      <label class="concept-opt">
+        <input type="radio" name="concept" value="pixel">
+        <span class="co-prev pixel" aria-hidden="true"><i id="concept-sprite"></i></span>
+        <span class="co-text"><b>픽셀아트</b><span>픽셀 사람들이 사무실을 오가며 일하는 화면</span></span>
+      </label>
+    </fieldset>
+    <fieldset class="opt-set seg">
+      <legend>밝기</legend>
+      <label><input type="radio" name="theme" value="dark"> 어두운 화면</label>
+      <label><input type="radio" name="theme" value="light"> 밝은 화면</label>
+    </fieldset>
+    <p class="dlg-sub">상태 기호, 현황판, 메신저는 두 컨셉이 같습니다. 설정은 이 브라우저에만 저장됩니다.</p>
+  </div>
+</dialog>
 
-<script src="/static/office.js"></script>
+<div id="announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="toast" aria-hidden="true" hidden></div>
+
+<script type="module" src="/static/office.js"></script>
 </body>
 </html>
