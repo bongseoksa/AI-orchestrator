@@ -66,7 +66,7 @@ changelog_update:
 notion_draft:
   description: >
     문서 감사와 CHANGELOG 결과를 기반으로, Notion에 반영할 편집안을 작성한다.
-    이 편집안은 CLAUDE.md "노션 작성 원칙"의 작업 절차에서 한 관점의 안으로 쓰인다.
+    이 편집안은 CLAUDE.md "노션 작성 원칙"의 작업 절차에서 모든 노션 작업이 반드시 거치는 서기에이전트 관문의 안이다.
     반영은 리뷰를 거쳐 브라우저 UI에서 하므로, 이 태스크는 노션에 쓰지 않고 편집안 파일만 만든다.
     작업을 시작하기 전에 read_file 도구로 CLAUDE.md를 읽고 "노션 작성 원칙" 섹션을 따른다.
 

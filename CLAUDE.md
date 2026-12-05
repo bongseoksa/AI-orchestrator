@@ -64,6 +64,8 @@ src/
 scripts/              # 유틸리티 (sync, 변환, 테스트 등)
 docs/                 # 설계 문서
 .claude/agents/       # 이 레포에서 사용하는 Claude Code 서브에이전트
+.claude/settings.json # Claude Code 프로젝트 설정 (Stop 훅: 레포 변경 시 노션 반영 점검)
+.claude/hooks/        # 훅 스크립트 (notion-sync-check.sh)
 main.py               # CrewAI 실행 엔트리포인트
 output/               # Crew 실행 결과물 (gitignored)
 logs/                 # Crew 실행 로그 — 에이전트 발화 추적용 (gitignored)
@@ -200,6 +202,8 @@ python scripts/translate_content.py --questions-only  # 질문만
 
 노션 문서를 쓰고 고칠 때 따르는 규칙의 원본은 이 섹션 하나다(기준 2026-12-05). Claude Code, `.claude/agents/` 서브에이전트, Crew(`python main.py docs`, `python main.py notion-edit`)가 모두 이 섹션을 따르고, 다른 파일은 이 섹션을 가리킨다. 예외로 `src/crews/notion_edit/config/tasks.yaml`에는 이 섹션의 요약이 있다(그 Crew의 에이전트에는 파일 읽기 도구가 없다). 이 섹션을 고치면 그 요약도 함께 고친다.
 
+노션 워크스페이스 전체의 구조, 회사 영역 경계, 공개 페이지 규칙은 노션 `0. 워크스페이스 안내` 페이지가 원본이다. 이 섹션과 함께 그 페이지의 규칙을 지킨다(페이지 ID는 `config/notion_pages.json`의 `워크스페이스 안내`).
+
 #### 작업 절차
 
 1. 같은 목적과 목표를 명확히 지시한 여러 관점의 에이전트(Claude Code 서브에이전트, Crew)를 병렬로 돌리고, 교차 논의로 하나의 방안을 만든다. 예: "사실 감사" 관점과 "문서 운영" 관점이 각각 안을 내고, 교차 검토로 최종 편집안 하나를 만든다. 두 안이 갈리면 코드를 다시 열어 확인하고, 어느 쪽을 택했는지 한 줄 이유를 남긴다.
@@ -207,8 +211,18 @@ python scripts/translate_content.py --questions-only  # 질문만
 3. 작업을 모두 마친 뒤 구조와 모든 페이지가 의도대로 정리됐는지 예외 없이 검토한다. 편집한 페이지를 다시 읽어 편집안과 대조하고, 남은 찌꺼기 글자, 원치 않는 자동 링크, 금지된 링크가 없는지 본다.
 4. 편집안 형식: 페이지별로 번호 붙인 연산(`SUB` 글자 일부 교체, `CELL` 표 셀 교체, `REPLACE` 연속 블록 교체, `INSERT_AFTER` 삽입, `DELETE` 삭제, `TITLE` 제목 변경). 연산마다 근거(파일:줄, 커밋)를 붙인다. 끝에 (1) 바꾸지 않기로 한 항목과 이유 (2) 사용자 결정 필요 목록 (3) 노션 밖(레포 문서 등) 메모를 둔다.
 
-- 서기에이전트(`DocumentationCrew`, `python main.py docs`)는 1번의 관점 중 하나로 쓴다. 문서 감사 보고서와 편집안 초안(`output/notion-update-draft.md`)으로 사실 감사와 문서 간 일관성 점검을 맡는다. 모든 노션 작업이 반드시 거쳐야 하는 관문은 아니다.
+- 서기에이전트는 모든 노션 작업이 반드시 거치는 관문이다(필수). 1번의 관점 중 하나로 반드시 넣고, 문서 감사와 편집안 초안으로 사실 감사와 문서 간 일관성 점검을 맡는다. 서기에이전트를 거치지 않은 편집안은 노션에 반영하지 않는다.
+  - 실행: `DocumentationCrew`(`python main.py docs`, 산출물 `output/notion-update-draft.md`). 이 장비에서 Crew를 돌릴 수 없으면(Ollama 미설치 등) 같은 페르소나의 Claude Code 서브에이전트 `doc-secretary`(`.claude/agents/doc-secretary.md`)로 대신하고, 어느 쪽을 썼는지 답변에 남긴다.
 - `python main.py notion-edit`는 페이지 1개에 대한 편집안(`output/notion-edit-result.md`)을 만든다. 이것도 1번의 관점 중 하나로 쓸 수 있다.
+
+#### 레포 변경 시 노션 반영 (필수)
+
+- 이 레포의 노션 문서는 `AI-orchestrator` 페이지와 그 하위 페이지다. 페이지 ID는 `config/notion_pages.json`의 `AI-orchestrator`에 있다.
+- 이 레포에 변경(코드, 설정, 에이전트 정의, Crew 프롬프트, 스크립트, 레포 문서)이 생기면 같은 작업 안에서 노션 반영 여부를 판단한다. 커밋 여부와 상관없이 작업 트리에 변경이 생긴 시점부터 적용한다.
+  - 노션 문서 내용에 영향이 있으면 위 작업 절차대로 편집안을 만들고 브라우저 UI로 반영한다. 반영 전에 사용자 확인이 필요하면 편집안과 함께 묻는다.
+  - 영향이 없으면 반영하지 않는다.
+- 작업을 마칠 때 답변에 `노션 반영: 완료`, `노션 반영: 대기(이유)`, `노션 반영: 불필요(이유)` 중 한 줄을 남긴다.
+- Claude Code에서는 `.claude/settings.json`의 Stop 훅(`.claude/hooks/notion-sync-check.sh`)이 이 규칙을 강제한다. 마지막 점검 뒤 레포 상태(HEAD, 변경 내용, 추적하지 않는 파일)가 바뀐 채로 작업을 끝내려 하면 한 번 멈추고 위 판단을 요구한다. 점검 상태는 `.git/claude-notion-sync-state`에 저장한다(git에 올라가지 않는다).
 
 #### 사실 기준
 
