@@ -762,6 +762,9 @@ def t_relative_path_resolves_into_workspace_repo():
     try:
         assert FT._resolve("apps/web").resolve() == (tmp / "apps" / "web").resolve()
         assert FT._resolve("src/gui") == FT.ORCH_ROOT / "src" / "gui", "이 레포에 있는 경로는 이 레포 기준"
+        # 새 파일: 부모 폴더가 대상 레포에만 있으면 그 레포에 만든다(2026-12-14 write_file이 이 레포에 잘못 쓴 일)
+        assert FT._resolve("apps/web/New.ts").resolve() == (tmp / "apps" / "web" / "New.ts").resolve()
+        assert FT._resolve("src/gui/new_mod.py") == FT.ORCH_ROOT / "src" / "gui" / "new_mod.py"
     finally:
         W.set_registry(prev)
         shutil.rmtree(tmp, ignore_errors=True)

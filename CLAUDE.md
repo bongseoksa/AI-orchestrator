@@ -64,7 +64,7 @@ src/
     storage.py        # 파일 저장 규약 (원자적 쓰기, JSONL 덧붙임, 경로별 잠금)
     tasks.py          # 작업 레지스트리와 작업 구분 (선택, 이어 하기, 새 작업, 묻기)
     target.py         # 대상 판별 (태그 → 경로 → 레포 이름 → 노션 페이지 → 모델)
-    context.py        # 이전 맥락 요약(코드 작성), 작업 문서 위치
+    context.py        # 이전 맥락 요약(코드 작성), 작업 문서 위치, 지시에 나온 레포 파일을 코드가 읽어 맥락에 넣기(`named_files`)
     followup.py       # 오케스트 기록 (배정, 진행, 종료, 스냅숏, 브리핑, 추적 항목)
     human.py          # 사람 확인 항목 큐, 자체 확정 내역, 뒤집기
     departments.py    # 부서 로드, 리더 자기 배정, 회의 필요 판단, 부서 안 토의, 비판적 페르소나
@@ -74,7 +74,7 @@ src/
     llm.py            # Ollama LLM 설정 (로컬 전용 가드, 2-Tier 슬롯: 기본 둘 다 12B, ORCH_HIGH_PERF_MODEL로 Tier 1 변경)
     crew_logger.py    # Crew 실행 로거 (BaseEventListener 기반, logs/)
   tools/
-    file_tools.py     # 파일 조작 도구 (크로스 레포 읽기/쓰기, 경로 안전성 검증). 상대경로는 이 레포 루트, 없으면 레포 상위 폴더 기준
+    file_tools.py     # 파일 조작 도구 (크로스 레포 읽기/쓰기, 경로 안전성 검증). 상대경로는 이 레포 루트, 없으면 워크스페이스 대상 레포, 그다음 레포 상위 폴더 기준(`..`로 시작하면 늘 이 레포 루트 기준)
     notion_tools.py   # Notion REST API 도구 (읽기/쓰기/검색/수정/삭제/삽입). 노션을 끈 워크스페이스에서는 거절
     web_tools.py      # 웹 검색, 페이지 읽기 (URL과 날짜를 붙임, 워크스페이스 정책으로 끔)
   gui/
