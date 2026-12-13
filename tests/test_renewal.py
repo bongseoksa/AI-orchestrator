@@ -767,6 +767,21 @@ def t_record_comparison_normalizes_and_dedupes():
     assert not DC.compare_records(p, t1, rec4, ["frontend-senior"]), "같은 대상, 부서 쌍, 식별자는 한 번만"
 
 
+def t_record_comparison_skips_execution_runs():
+    # 실행 부서(코드 생성)는 결정된 계약을 실행만 한다. 설계 기록과 대조해 카드를 올리지 않는다(2026-12-14 카드 9건이 루프를 멈춤)
+    p = W.registry().get("personal")
+    t1 = TK.create(p, "b", target="web")
+    F.assigned(p, t1, "e1", ["frontend-senior"], "b", "", "solo", {})
+    F.done(p, t1, "e1", "완료", "## 결정사항\n- `ResultPage` 정적 즉시 층\n")
+    F.assigned(p, t1, "e2", ["codegen-developer"], "b", "", "solo", {})
+    rec = F.done(p, t1, "e2", "완료", "`ResultPage` 구현 완료\n")
+    assert not DC.compare_records(p, t1, rec, ["codegen-developer"]), "실행 기록은 설계 기록과 대조하지 않는다"
+    F.assigned(p, t1, "e3", ["data-engineer"], "b", "", "solo", {})
+    rec3 = F.done(p, t1, "e3", "완료", "## 결정사항\n- `ResultPage` 이벤트\n")
+    cards = DC.compare_records(p, t1, rec3, ["data-engineer"])
+    assert [c["payload"]["departments"] for c in cards] == [["data", "frontend"]], "설계 부서끼리는 여전히 대조한다"
+
+
 def t_free_answer_needs_note():
     p = W.registry().get("personal")
     item = H.ask(p, "decision", "x", "y", [{"key": "approve", "label": "a"}, {"key": "free", "label": "f"}])

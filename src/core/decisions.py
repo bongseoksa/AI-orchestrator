@@ -9,6 +9,7 @@
 
 기록 대조: 같은 대상, 같은 키워드(백틱 식별자)의 다른 부서 기록을 코드가 나란히 놓는다.
 충돌인지 판정하지 않고 사람에게 방향성 확인 카드를 올린다. 같은 두 출처는 한 번만 보낸다.
+실행 부서(쓰기 권한) 기록은 결정된 계약을 따른 것이라 대조하지 않는다.
 """
 
 from __future__ import annotations
@@ -145,12 +146,29 @@ def _norm_depts(ids: list[str]) -> list[str]:
     return sorted({by[i].id if i in by else i for i in ids})
 
 
+def _executors() -> set[str]:
+    """실행 부서(쓰기 권한, 예: 코드 생성)의 부서 id와 구성원 id. 실행은 결정된 계약을 따르므로 기록 대조에서 뺀다."""
+    from src.core.departments import load
+    try:
+        deps = load()
+    except Exception:
+        return set()
+    out: set[str] = set()
+    for d in deps.values():
+        if d.write:
+            out |= {d.id, *d.mention_only, *(m.persona_id for m in d.all_members())}
+    return out
+
+
 def compare_records(ws: Workspace, task: dict[str, Any], rec: dict[str, Any],
                     departments: list[str]) -> list[dict[str, Any]]:
     """방금 끝난 실행 기록(rec)과, 같은 대상의 다른 부서 종료 기록을 같은 식별자로 나란히 놓는다.
     판정하지 않는다. 같은 대상, 같은 부서 쌍, 같은 식별자 묶음은 한 번만 보낸다(재논의 실행이 카드를 되풀이하지 않게)."""
     from src.core import followup as F
     departments = _norm_depts(departments)
+    executors = _executors()
+    if departments and set(departments) <= executors:
+        return []  # 실행 기록은 대조하지 않는다
     target = task.get("target")
     mine = identifiers(rec.get("excerpt", "")) | identifiers(" ".join(rec.get("decisions", [])))
     if not target or not mine:
@@ -166,8 +184,8 @@ def compare_records(ws: Workspace, task: dict[str, Any], rec: dict[str, Any],
                 continue
             other_deps = _norm_depts(next((r.get("departments", []) for r in F.ledger(ws, t["task_id"])
                                            if r["type"] == "assigned" and r.get("run_id") == other.get("run_id")), []))
-            if not other_deps or set(other_deps) <= set(departments):
-                continue  # 같은 부서끼리는 대조하지 않는다
+            if not other_deps or set(other_deps) <= set(departments) or set(other_deps) <= executors:
+                continue  # 같은 부서끼리, 실행 기록과는 대조하지 않는다
             common = mine & (identifiers(other.get("excerpt", "")) | identifiers(" ".join(other.get("decisions", []))))
             if not common:
                 continue
