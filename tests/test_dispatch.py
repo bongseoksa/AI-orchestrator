@@ -735,6 +735,64 @@ def t_prereview_reaches_prompts_and_transcript():
     assert "## 참고한 노션 자료 (사전 검토)" in tr and "에이전트 회의록 (A > B)" in tr
 
 
+def t_solo_task_asks_for_deliverable():
+    crew, is_meeting = D.build_crew(["data-engineer"], "이벤트 설계", "이벤트 목록 표를 내라")
+    assert is_meeting is False
+    desc, exp = crew.tasks[0].description, crew.tasks[0].expected_output
+    assert "산출물" in desc and "입장을 세우라" not in desc, "단독 작업은 의견이 아니라 산출물을 내야 한다"
+    assert "계획이나 입장 표명만으로는 안 된다" in exp
+    from src.core.workspace import current
+    assert all(str(p) in desc for p in current().repos.values()), "단독 작업에도 레포 경로를 알려줘야 한다"
+    crew2, _ = D.build_crew(["data-engineer", "product-manager"], "안건", "지시")
+    assert "산출물 자체" not in crew2.tasks[0].expected_output, "회의 발언 태스크는 그대로다"
+
+
+def t_relative_path_resolves_into_workspace_repo():
+    import tempfile
+    from pathlib import Path
+    from src.core import workspace as W
+    from src.tools import file_tools as FT
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "apps" / "web").mkdir(parents=True)
+    reg = W.Registry({"default": "personal", "workspaces": {"personal": {
+        "roots": [str(tmp), str(FT.ORCH_ROOT)], "repos": {"app": str(tmp), "orchestrator": str(FT.ORCH_ROOT)},
+        "notion": {"enabled": False}, "storage": str(tmp / "store")}}})
+    prev = W.registry()
+    W.set_registry(reg)
+    try:
+        assert FT._resolve("apps/web").resolve() == (tmp / "apps" / "web").resolve()
+        assert FT._resolve("src/gui") == FT.ORCH_ROOT / "src" / "gui", "이 레포에 있는 경로는 이 레포 기준"
+    finally:
+        W.set_registry(prev)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def t_named_files_prefetched_into_context():
+    import tempfile
+    from pathlib import Path
+    from src.core import workspace as W
+    from src.core import context as C
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "apps" / "web").mkdir(parents=True)
+    (tmp / "apps" / "web" / "Page.tsx").write_text("export const MARK = 42;", encoding="utf-8")
+    (tmp / "apps" / "web" / ".env").write_text("SECRET=1", encoding="utf-8")
+    reg = W.Registry({"default": "personal", "workspaces": {"personal": {
+        "roots": [str(tmp)], "repos": {"app": str(tmp)},
+        "notion": {"enabled": False}, "storage": str(tmp / "store")}}})
+    prev = W.registry()
+    W.set_registry(reg)
+    try:
+        ws = reg.default() if callable(reg.default) else reg.default
+        with W.active(ws):
+            out = C.named_files(ws, "apps/web/Page.tsx 를 읽고 apps/web/Missing.tsx 도 보라")
+        assert "MARK = 42" in out and "Missing.tsx" in out.split("못 읽은 경로")[1]
+        with W.active(ws):
+            assert C.named_files(ws, "파일 언급 없음") == ""
+    finally:
+        W.set_registry(prev)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     for name, fn in [(k[2:], v) for k, v in sorted(globals().items()) if k.startswith("t_")]:
         check(name, fn)

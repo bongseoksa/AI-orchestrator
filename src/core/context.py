@@ -127,3 +127,47 @@ def resolve_doc_location(ws: Workspace, task: dict[str, Any], local_only: bool =
         return {"status": "ask", "pages": wanted,
                 "reason": f"노션 페이지가 등록돼 있지 않습니다: {', '.join(missing)} (`config/notion_pages.json`)"}
     return {"status": "ok", "pages": wanted, "reason": "워크스페이스 규칙의 기록 위치"}
+
+
+# ── 지시에 나온 파일 (코드가 미리 읽어 넣는다) ──
+# 로컬 12b 모델은 단독 작업에서 read_file을 잘 부르지 않고, 읽지 않은 파일을 근거로 적는다
+# (2026-12-13 점하나 계측 이벤트, 단위 경제 작업: 도구 호출 0회, 없는 결제 이벤트를 지어냄).
+# 그래서 지시에 적힌 레포 파일 경로는 코드가 읽어 맥락에 넣는다. 모델이 도구를 부르지 않아도 근거를 본다.
+FILE_EXCERPT_CHARS = 1800
+FILES_TOTAL_CHARS = 7000
+MAX_NAMED_FILES = 6
+_PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)+[\w.-]+\.(?:tsx?|jsx?|mjs|py|md|json|ya?ml|toml|sql|css))(?![\w/])")
+
+
+def named_files(ws: Workspace, text: str) -> str:
+    """지시 원문의 파일 경로(`apps/web/src/pages/ResultPage.tsx` 같은)를 워크스페이스 안에서 찾아 앞부분을 붙인다.
+    파일 도구와 같은 경로 해석, 같은 경계 검사(허용 경로, 비밀값 파일 거절)를 쓴다. 못 찾은 경로는 그렇다고 적는다."""
+    from src.tools.file_tools import _validate_path
+
+    seen: list[str] = []
+    for m in _PATH.finditer(text or ""):
+        if m.group(1) not in seen:
+            seen.append(m.group(1))
+    if not seen:
+        return ""
+    parts, missing, total = [], [], 0
+    for rel in seen[:MAX_NAMED_FILES]:
+        try:
+            p = _validate_path(rel)
+        except ValueError:
+            missing.append(rel)
+            continue
+        if not p.is_file():
+            missing.append(rel)
+            continue
+        body = p.read_text(encoding="utf-8", errors="replace")
+        room = min(FILE_EXCERPT_CHARS, FILES_TOTAL_CHARS - total)
+        if room <= 200:
+            missing.append(f"{rel}(맥락 상한으로 생략, read_file로 읽을 것)")
+            continue
+        cut = body[:room] + ("\n...(이하 생략, 전체는 read_file로)" if len(body) > room else "")
+        total += len(cut)
+        parts.append(f"### `{p}`\n```\n{cut}\n```")
+    head = "[지시에 나온 파일 — 코드가 읽어 넣음. 근거로 쓸 때는 이 내용만 사실로 쓴다]"
+    tail = (f"\n못 읽은 경로(없거나 범위 밖): {', '.join(missing)}" if missing else "")
+    return head + "\n" + "\n\n".join(parts) + tail if parts else head + tail
