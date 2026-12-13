@@ -85,11 +85,11 @@ python main.py review         # 외부인사 리뷰
 # 4. 코드 생성 (대상: web, server, orchestrator)
 python main.py codegen web "작업 설명"
 
-# 5. 노션 읽기와 편집안 (노션 편집은 브라우저 UI에서, CLAUDE.md "노션 작성 원칙")
+# 5. 노션 읽기와 편집 (노션 편집은 에이전트가 노션 API로, CLAUDE.md "노션 작성 원칙")
 python main.py notion list                     # 페이지 목록
 python main.py notion read <페이지>            # 읽기
 python main.py notion search <페이지> <키워드>  # 블록 검색
-python main.py notion-edit <페이지> "편집 지시"  # AI 편집안 작성 → output/notion-edit-result.md
+python main.py notion-edit <페이지> "편집 지시"  # AI 편집 후 노션 반영 → output/notion-edit-result.md (--dry-run: 편집안만)
 
 # 6. 자가검증 테스트 (LLM, 노션, Ollama 서버 호출 없음)
 python tests/test_dispatch.py
@@ -101,11 +101,11 @@ python tests/test_llm.py
 `python main.py gui`는 FastAPI 서버(`src/gui/server.py`)를 띄우고 기본 브라우저로 `http://127.0.0.1:8765`를 연다. 주소와 포트는 코드에 고정돼 있다(`start_server`).
 
 - 화면에서 Crew 실행, 지시 채팅(@멘션 또는 라우터가 담당 에이전트 선택 → 라운드 회의, 디자인 회의), 확인함(승인 큐)을 쓴다.
-- 노션 문서를 고치거나 최신화하라는 지시(또는 `@docs`)는 라우터를 거치지 않고 서기에이전트에게 간다(`src/gui/notion_docs.py`). 코드가 레포 사실 시트(`output/notion-repo-facts.md`)와 노션 `AI-orchestrator` 본문을 모으고, 서기에이전트가 섹션별로 대조해 편집안(`output/notion-update-draft.md`)을 쓴다. 노션 반영은 브라우저 UI에서 한다.
+- 노션 문서를 고치거나 최신화하라는 지시(또는 `@docs`)는 라우터를 거치지 않고 서기에이전트에게 간다(`src/gui/notion_docs.py`). 코드가 레포 사실 시트(`output/notion-repo-facts.md`)와 노션 `AI-orchestrator` 본문을 모으고, 서기에이전트가 섹션별로 대조해 편집안(`output/notion-update-draft.md`)을 쓴다. 반영은 노션 편집 에이전트(`python main.py notion-edit`, `@notion-editor`)가 한다.
 - 쓰기 권한 에이전트(`codegen-developer`)는 `@멘션`으로만 부른다. 라우터가 고르지 않는다.
 - 서버 시작 전에 Ollama를 점검한다. 꺼져 있으면 띄우고, 쓸 수 없으면 이유를 출력하고 멈춘다.
 - Crew와 회의는 한 번에 하나씩 순서대로 실행된다(`src/gui/runner.py`, 대기열에 쌓이고 거절하지 않음).
-- 확인함의 승인은 회의 초안을 확정할 뿐 노션에 쓰지 않는다(`src/gui/review.py`). 노션 반영은 브라우저 UI에서 한다(CLAUDE.md "노션 작성 원칙").
+- 확인함에서 승인하면 회의록을 노션 `에이전트 회의록` 아래 하위 페이지로 만들고 결정사항을 `의사결정 기록` 끝에 덧붙인다(`src/gui/review.py`). 지시에 `#로컬`이 있던 회의(회사 자료 등)는 노션에 쓰지 않는다(CLAUDE.md "노션 작성 원칙").
 - 시작할 때와 노션 문서 작업 전에 환경을 점검한다(`src/gui/health.py`, `GET /api/health`). Ollama가 꺼져 있거나 노션 연동이 읽지 못하는 페이지가 있으면 채팅에 `점검 경고`로 뜬다. 작업 중 노션 API 오류는 `노션 접근 오류`로 뜬다.
 - 결과 위치: 회의록 `output/meetings/`, 확인함 `output/_review/`, 세션 이벤트 로그 `gui_data/sessions/`(모두 gitignored).
 - 실행 설정(선택, 셸 환경 변수로 준다. `.env`에서는 읽지 않는다. 라운드 회의는 `src/gui/dispatch.py`, 모델과 호출 상한은 `src/config/llm.py`):
@@ -146,15 +146,15 @@ deactivate   # 가상환경 비활성화
 | `python main.py gui` | 에이전트 사무실 GUI (`http://127.0.0.1:8765`) |
 | `python main.py <crew>` | Crew 실행 (`research`, `planning`, `architect`, `frontend`, `qa`, `infra`, `data`, `docs`, `review`) |
 | `python main.py codegen <repo> "설명"` | 타 레포 코드 생성 (`web`, `server`, `orchestrator`) |
-| `python main.py notion list\|read\|search` | 노션 CLI 읽기, 검색 (`write`, `update`, `delete`, `insert`는 코드에 있지만 노션 편집에 쓰지 않음) |
-| `python main.py notion-edit <페이지> "지시"` | AI 노션 편집안 작성 (반영은 브라우저 UI) |
+| `python main.py notion list\|read\|search\|write\|update\|delete\|insert` | 노션 CLI 읽기, 검색, 쓰기 (`delete`는 사람만 쓴다) |
+| `python main.py notion-edit [--dry-run] <페이지> "지시"` | AI 노션 편집 후 반영 (`--dry-run`은 편집안만) |
 | `./scripts/setup.sh [--light]` | 로컬 환경 준비 (훅, .venv, 의존성, .env, Ollama 서버, 모델) |
 | `python tests/test_dispatch.py` | GUI 디스패처 자가검증 |
 | `python tests/test_llm.py` | 로컬 전용 LLM 설정 자가검증 |
 | `bash scripts/sync-agents.sh` | 3개 레포의 `.claude/agents/` 배포 현황 확인 |
 | `ollama serve` / `ollama list` / `ollama pull <model>` / `ollama rm <model>` | Ollama 서버 시작, 모델 목록, 다운로드, 삭제 |
 
-`python main.py artifacts`, `python main.py meetings`와 노션에 쓰는 `scripts/` 스크립트는 노션 쓰기 경로라 노션 편집에 쓰지 않는다(CLAUDE.md "노션 작성 원칙 > 노션 편집 경로").
+`python main.py artifacts`, `python main.py meetings`와 노션에 쓰는 `scripts/` 스크립트도 노션 쓰기 경로로 쓸 수 있다(CLAUDE.md "노션 작성 원칙 > 노션 편집 경로").
 
 ## 7. 프로젝트 구조
 

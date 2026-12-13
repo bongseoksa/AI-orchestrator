@@ -1,6 +1,6 @@
 """지시 채팅 디스패처 자가검증 — 실행: python tests/test_dispatch.py
 
-LLM 호출 없음(라우터는 스텁). 노션 호출 없음(확인함은 파일만).
+LLM 호출 없음(라우터는 스텁). 노션 호출 없음(확인함은 파일만, 사전 검토는 가짜 노션 트리).
 Ollama 서버 없이 돈다: 설치 모델 목록을 미리 채워 get_llm()의 서버 점검을 건너뛴다.
 """
 
@@ -432,22 +432,73 @@ def t_review_roundtrip():
         assert R.reject("run1")["ok"] is True
         assert R.pending() == [] and not f.exists(), "반려는 초안 md도 지운다"
 
-        # 승인은 노션에 쓰지 않는다: 대기 항목을 approved/로 옮기고 초안은 남긴다
+        # 승인: 대기 항목을 approved/로 옮기고 초안은 남기며, 회의록은 `에이전트 회의록` 하위 페이지,
+        # 결정사항은 `의사결정 기록` 끝에 쓴다
         f.write_text("본문", encoding="utf-8")
-        R.enqueue("run2", "테스트", "2026-08-07",
-                  [{"kind": "회의록", "title": f.stem, "path": str(f)}])
+        g = doc_dir / "2026-08-07_테스트_결정사항.md"
+        g.write_text("결정", encoding="utf-8")
+        docs = [{"kind": "회의록", "title": f.stem, "path": str(f)},
+                {"kind": "결정사항", "title": g.stem, "path": str(g)}]
+        R.enqueue("run2", "테스트 안건\n둘째 줄", "2026-08-07", docs)
         import src.tools.notion_tools as NT
-        orig_create = NT.create_notion_child_page
-        NT.create_notion_child_page = None  # 호출되면 실패한다
+        calls = []
+
+        class Fake:
+            def __init__(self, name, out):
+                self.name, self.out = name, out
+            def run(self, **kw):
+                calls.append((self.name, kw))
+                return self.out
+
+        orig = NT.create_notion_child_page, NT.append_to_notion_page
+        NT.create_notion_child_page = Fake("child", "자식 페이지 생성 완료: x")
+        NT.append_to_notion_page = Fake("append", "Notion 페이지에 1개 블록 추가 완료")
         try:
-            assert R.approve("run2")["ok"] is True
+            r = R.approve("run2")
+            assert r["ok"] is True and r["notion_ok"] is True, r
+            assert calls[0] == ("child", {"parent_page": "에이전트 회의록", "title": "2026-08-07 테스트 안건",
+                                          "markdown_content": "본문"}), calls
+            assert calls[1] == ("append", {"page": "의사결정 기록", "markdown_content": "결정"}), calls
+            assert R.pending() == [] and f.exists() and (tmp / "approved" / "run2.json").exists()
+
+            # 노션 실패: 승인은 유지하고 notion_ok=False, republish로 다시 쓴다
+            calls.clear()
+            NT.append_to_notion_page = Fake("append", "블록 0~1 전송 중 오류: 404")
+            R.enqueue("run3", "실패", "2026-08-07", docs)
+            r = R.approve("run3")
+            assert r["ok"] is True and r["notion_ok"] is False and "error" in r["results"][1], r
+            NT.append_to_notion_page = Fake("append", "Notion 페이지에 1개 블록 추가 완료")
+            assert R.republish("run3")["ok"] is True
+            assert R.republish("없는run")["error"]
+
+            # 로컬 전용 회의(회사 자료 등)는 노션에 쓰지 않는다
+            calls.clear()
+            R.enqueue("run4", "회사 자료", "2026-08-07", docs, local_only=True)
+            r = R.approve("run4")
+            assert r["ok"] is True and calls == [] and "로컬 전용" in r["results"][0]["result"], r
         finally:
-            NT.create_notion_child_page = orig_create
-        assert R.pending() == [] and f.exists() and (tmp / "approved" / "run2.json").exists()
+            NT.create_notion_child_page, NT.append_to_notion_page = orig
     finally:
         R.REVIEW_DIR = orig
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(doc_dir, ignore_errors=True)
+
+
+def t_notion_inline_code():
+    # 노션 쓰기의 인라인 변환: 경로는 인라인 코드, **굵게**는 굵게 (자동 링크 방지, CLAUDE.md "문체와 형식")
+    from src.tools.notion_tools import _parse_inline_simple as f
+    parts = f("확인함 `src/gui/review.py`의 **승인**")
+    assert [p["text"]["content"] for p in parts] == ["확인함 ", "src/gui/review.py", "의 ", "승인"], parts
+    assert parts[1]["annotations"] == {"code": True} and parts[3]["annotations"] == {"bold": True}
+    assert f("그냥 글") == [{"type": "text", "text": {"content": "그냥 글"}}]
+
+
+def t_local_only_marker():
+    assert D.is_local_only("@qa-engineer 회의 #로컬")
+    assert D.is_local_only("#local plan")
+    assert D.is_local_only("회사 QA 자료라 결과를 노션에 올리지 않는다.")
+    assert not D.is_local_only("노션 회의록에 남겨 줘")
+    assert not D.is_local_only("@qa-engineer @pm 엣지케이스 계획")
 
 
 def t_notion_docs_pipeline():
@@ -510,6 +561,119 @@ def t_notion_error_hook():
         NT._get_token = orig
         NT.ERROR_HOOKS.remove(got.append)
     assert len(got) == 1 and "NOTION_TOKEN" in got[0], got
+
+
+# ── 7. 작업 전 노션 사전 검토 (src/gui/notion_context.py) — 노션 API는 가짜 트리로 대신한다 ──
+
+def _fake_notion():
+    """개인 영역(Projects 아래)과 회사 영역에 같은 주제 페이지가 있는 가짜 워크스페이스."""
+    def page(pid, title, parent):
+        return {"object": "page", "id": pid,
+                "parent": {"type": "page_id", "page_id": parent} if parent else {"type": "workspace"},
+                "properties": {"title": {"type": "title", "title": [{"plain_text": title}]}}}
+    pages = {
+        "p3": page("p3", "3. 개인 이력", None), "pp": page("pp", "Projects", "p3"),
+        "ao": page("ao", "AI-orchestrator", "pp"), "base": page("base", "에이전트 작업 기록", "ao"),
+        "mt": page("mt", "에이전트 회의록", "base"), "dc": page("dc", "의사결정 기록", "base"),
+        "c2": page("c2", "2. 회사 이력", None), "cq": page("cq", "QA 엣지케이스 사내 회의", "c2"),
+    }
+    para = lambda t: {"type": "paragraph", "paragraph": {"rich_text": [{"plain_text": t}]}}  # noqa: E731
+    sub = lambda i, t: {"type": "child_page", "id": i, "child_page": {"title": t}}  # noqa: E731
+    children = {
+        "base": [para("오케스트레이터 작업 기록 묶음"), sub("mt", "에이전트 회의록"), sub("dc", "의사결정 기록")],
+        "mt": [para("2026-12-01 QA 엣지케이스 회의: 엣지케이스는 시트 열 기준으로 나눈다로 결정")],
+        "dc": [para("2026-11-20 서비스 LLM 미정")],
+        "cq": [para("사내 QA 엣지케이스 기준")],
+    }
+    calls = []
+
+    def api(method, path, body=None, quiet=False):
+        calls.append((method, path))
+        if method == "POST" and path == "/search":
+            return {"results": [pages["cq"], pages["mt"]]}
+        if path.startswith("/pages/"):
+            pid = path.split("/")[2]
+            return pages.get(pid, {"error": "Notion API 404"})
+        if path.startswith("/blocks/"):
+            return {"results": children.get(path.split("/")[2], []), "has_more": False}
+        return {"error": "unexpected"}
+    return api, calls
+
+
+def _with_fake_notion(fn):
+    import src.tools.notion_tools as NT
+    from src.gui import notion_context as NC
+    api, calls = _fake_notion()
+    saved = (NT._api_request, NT._get_token, dict(NT.PAGE_ID_MAP))
+    NT._api_request, NT._get_token = api, (lambda: "fake")
+    NT.PAGE_ID_MAP.clear()
+    NT.PAGE_ID_MAP.update({"AI-orchestrator": "ao", "에이전트 작업 기록": "base", "에이전트 회의록": "mt"})
+    NC.reset_session()
+    try:
+        fn(NC, calls)
+    finally:
+        NT._api_request, NT._get_token = saved[0], saved[1]
+        NT.PAGE_ID_MAP.clear()
+        NT.PAGE_ID_MAP.update(saved[2])
+        NC.reset_session()
+
+
+def t_prereview_keywords():
+    from src.gui.notion_context import keywords
+    assert keywords("시트 기반 QA 엣지케이스를 추출해줘") == ["시트", "기반", "QA", "엣지케이스", "추출"]
+    ks = keywords("노션의 마일스톤을 검토해줘")
+    assert "마일스톤" in ks and "검토" not in ks and "노션의" not in ks, ks
+
+
+def t_prereview_finds_topic_and_location():
+    def run(NC, calls):
+        rv = NC.review("QA 엣지케이스 추출")
+        assert rv.error is None, rv.error
+        assert rv.base_location == "3. 개인 이력 > Projects > AI-orchestrator > 에이전트 작업 기록"
+        titles = [h.title for h in rv.hits]
+        assert titles == ["에이전트 회의록"], titles               # 범위 밖(회사 영역) 페이지는 빠진다
+        assert rv.hits[0].location.endswith("에이전트 작업 기록")
+        ctx = rv.context()
+        assert "시트 열 기준" in ctx and "사내" not in ctx, ctx
+        # 같은 주제는 세션 안에서 다시 찾지 않는다
+        n = len(calls)
+        again = NC.review("QA 엣지케이스 추출 보완")
+        assert again.cached and len(calls) == n
+        # 다른 주제는 다시 찾는다
+        NC.review("서비스 LLM 선정")
+        assert len(calls) > n
+    _with_fake_notion(run)
+
+
+def t_prereview_never_raises():
+    from src.gui import notion_context as NC
+    import src.tools.notion_tools as NT
+    orig = NT._get_token
+    NT._get_token = lambda: ""
+    NC.reset_session()
+    try:
+        rv = NC.review("아무 주제")
+        assert rv.error and rv.context() == "" and "하지 못했습니다" in rv.summary()
+    finally:
+        NT._get_token = orig
+
+
+def t_prereview_reaches_prompts_and_transcript():
+    ctx = "[노션 사전 검토 — 작업 전에 확인한 기존 노션 자료]\n## 에이전트 회의록\n기존 결정 X"
+    p = D._round_prompt(1, "QA", "안건", "지시", "", [], [], [], ctx)
+    assert "기존 결정 X" in p
+    assert "기존 결정 X" in D._final_prompt("안건", False, [], [], ctx)
+    crew, _ = D.build_crew(["qa-engineer"], "안건", "지시", context=ctx)
+    assert "기존 결정 X" in crew.tasks[0].description
+
+    from src.gui.notion_context import Hit, Review
+    m = D.run_meeting("t_ctx", ["qa-engineer", "product-manager"], "안건", "지시", context=ctx,
+                      speak=lambda aid, desc, exp: ("기존 결정 X 확인" if "기존 결정 X" in desc else "맥락 없음"),
+                      extract=lambda prompt: '{"agreed": [], "issues": []}', max_rounds=1)
+    assert all(u.text == "기존 결정 X 확인" for u in m["utterances"]), m["utterances"]
+    m["notion_review"] = Review(["안건"], "A > B", [Hit("에이전트 회의록", "A > B", 3, "x")])
+    tr = D.build_round_transcript("안건", m)
+    assert "## 참고한 노션 자료 (사전 검토)" in tr and "에이전트 회의록 (A > B)" in tr
 
 
 if __name__ == "__main__":

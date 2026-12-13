@@ -989,8 +989,15 @@ async function onReviewAction(btn) {
     const data = await getJSON(`/api/review/${encodeURIComponent(runId)}/${action}`, { method: 'POST' });
     if (data.ok) {
       S.reviews.delete(runId);
-      markReviewDone(runId, action === 'approve' ? '승인했습니다. 초안은 output/meetings/에 남고, 노션 반영은 브라우저 UI에서 합니다.' : '반려했습니다. 초안을 지웠습니다.');
-      toast(action === 'approve' ? '승인했습니다.' : '반려했습니다.');
+      let msg = '반려했습니다. 초안을 지웠습니다.';
+      if (action === 'approve') {
+        const notes = (data.results || []).map(r => `${r.title}: ${r.error ? '노션 기록 실패 — ' + r.error : r.result}`).join(' / ');
+        msg = data.notion_ok === false
+          ? `승인했습니다. 노션 기록 일부가 실패했습니다(POST /api/review/${runId}/republish로 다시 시도). ${notes}`
+          : `승인했습니다. ${notes}`;
+      }
+      markReviewDone(runId, msg);
+      toast(action === 'approve' ? (data.notion_ok === false ? '승인했지만 노션 기록이 실패했습니다.' : '승인하고 노션에 기록했습니다.') : '반려했습니다.');
     } else {
       const why = data.error || (data.results || []).filter(r => r.error).map(r => `${r.title}: ${r.error}`).join(', ') || '원인 미상';
       document.querySelectorAll(`.review-card[data-run-id="${CSS.escape(runId)}"] .rc-result`).forEach(r => { r.textContent = `처리하지 못했습니다. ${why}. 다시 시도할 수 있습니다.`; });

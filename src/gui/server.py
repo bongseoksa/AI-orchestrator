@@ -183,6 +183,11 @@ def review_approve(run_id: str) -> dict[str, Any]:
     return review.approve(run_id)
 
 
+@app.post("/api/review/{run_id}/republish")
+def review_republish(run_id: str) -> dict[str, Any]:
+    return review.republish(run_id)
+
+
 @app.post("/api/review/{run_id}/reject")
 def review_reject(run_id: str) -> dict[str, Any]:
     return review.reject(run_id)

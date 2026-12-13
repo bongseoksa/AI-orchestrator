@@ -10,6 +10,9 @@
 
 회의(2명+)는 라운드 회의로 진행한다 (07 §5-3). 진행은 코드 규칙, 발언과 정리는 로컬 모델.
 회의 중 사용자 의견은 `@meeting 내용`으로 받아 다음 라운드에 넣는다.
+
+회의와 단독 작업은 시작 전에 노션 사전 검토를 거친다(src/gui/notion_context.py). 관련 노션 자료의
+주제, 위치, 내용을 읽어 에이전트 프롬프트의 [노션 사전 검토] 맥락으로 넣고, 회의록에 참고 자료로 남긴다.
 """
 
 from __future__ import annotations
@@ -31,7 +34,14 @@ from crewai import Agent, Crew, Process, Task
 
 from src.config.llm import DEFAULT_MODEL, HIGH_PERF_MODEL, get_llm
 from src.gui.roster import load_roster
-from src.tools.notion_tools import read_notion_page, search_notion_blocks
+from src.tools.notion_tools import (
+    append_to_notion_page,
+    create_notion_child_page,
+    insert_after_notion_block,
+    read_notion_page,
+    search_notion_blocks,
+    update_notion_block,
+)
 from src.tools.file_tools import (
     list_directory,
     list_directory_recursive,
@@ -60,7 +70,7 @@ DESIGN_SECRETARY_FOCUS = "진행 내용을 기록한다. 참석자별 관점을 
 
 # ── 노션 문서 작업 (CLAUDE.md "노션 작성 원칙") ──
 # 노션 문서를 고치거나 최신화하라는 지시는 서기에이전트 관문으로 보낸다.
-# 결과는 편집안 파일(output/notion-update-draft.md)이고 노션에는 쓰지 않는다(반영은 브라우저 UI).
+# 결과는 편집안 파일(output/notion-update-draft.md)이다. 반영은 노션 편집 에이전트가 한다(main.py notion-edit, @notion-editor).
 # 실행은 src/gui/notion_docs.py: 코드가 레포 사실과 노션 본문을 모으고, 서기에이전트가 섹션별로 대조한다.
 # `@docs`로 강제할 수 있다. 다른 @멘션이 있으면 멘션을 따른다.
 DOCS_TAG = "docs"
@@ -237,15 +247,17 @@ _DISCUSS_TOOLS = [list_directory, list_directory_recursive, read_file]
 # 크로스 레포(web/server) 쓰기가 열린다 — CLI CodegenCrew와 동일한 권한이다.
 WRITER_IDS = {"codegen-developer"}
 
-# 노션은 조회만 준다. 블록 수정·삭제는 CLI(`main.py notion-edit`) 전용으로 남긴다 —
-# 채팅 오타 한 번에 지식베이스가 지워지면 안 된다.
-_NOTION_READ_TOOLS = {"notion-editor": [read_notion_page, search_notion_blocks]}
+# 노션 도구는 노션 편집 에이전트에만 준다. 읽기와 쓰기(덧붙임, 블록 수정, 삽입, 하위 페이지) 모두.
+# 블록 삭제는 주지 않는다 — 채팅 오타 한 번에 지식베이스가 지워지면 안 된다(삭제는 CLI `main.py notion delete`).
+_NOTION_TOOLS = {"notion-editor": [read_notion_page, search_notion_blocks, append_to_notion_page,
+                                        update_notion_block, insert_after_notion_block,
+                                        create_notion_child_page]}
 
 
 def _make_agent(spec: dict[str, Any]) -> Agent:
     aid = spec.get("agent_id", "")
     tools = _DISCUSS_TOOLS + ([write_file] if aid in WRITER_IDS else [])
-    tools += _NOTION_READ_TOOLS.get(aid, [])
+    tools += _NOTION_TOOLS.get(aid, [])
     return Agent(
         role=spec.get("role") or aid,
         goal=str(spec.get("goal") or "맡은 관점에서 안건을 검토한다").strip(),
@@ -427,10 +439,13 @@ def clip(s: str, n: int = CTX_CLIP) -> str:
 
 
 def _round_prompt(round_no: int, role: str, agenda: str, instruction: str, focus: str,
-                  prior: list[Utterance], issues: list[dict[str, Any]], notes: list[str]) -> str:
+                  prior: list[Utterance], issues: list[dict[str, Any]], notes: list[str],
+                  context: str = "") -> str:
     parts = [f"[안건] {agenda}"]
     if instruction:
         parts.append(f"[지시 원문]\n{instruction}")
+    if context:
+        parts.append(context)
     if notes:
         parts.append("[사용자 의견 — 회의 중 추가됨. 반드시 반영하라]\n" + "\n".join(f"- {n}" for n in notes))
     parts.append(f"당신은 '{role}'로서 발언한다. 다른 직군을 흉내내지 마라.")
@@ -489,7 +504,8 @@ def parse_issues(raw: str, valid: set[str]) -> tuple[list[str], list[dict[str, A
     return agreed[:10], issues[:3]
 
 
-def _final_prompt(agenda: str, design: bool, utts: list[Utterance], logs: list[RoundLog]) -> str:
+def _final_prompt(agenda: str, design: bool, utts: list[Utterance], logs: list[RoundLog],
+                  context: str = "") -> str:
     body = []
     for lg in logs:
         body.append(f"[{lg.round}라운드 · {lg.kind}]")
@@ -501,10 +517,12 @@ def _final_prompt(agenda: str, design: bool, utts: list[Utterance], logs: list[R
         f"[안건] {agenda}\n"
         + (f"[디자인 회의 서기] {DESIGN_SECRETARY_FOCUS}\n"
            f"## 관점별 요약에는 참석자마다 한 줄씩, 그 사람이 낸 제안과 우려를 적어라.\n" if design else "")
+        + (f"\n{context}\n" if context else "")
         + "\n[회의 발언]\n" + "\n".join(body)
         + ("\n\n[마지막까지 남은 쟁점]\n" + "\n".join(f"- {i['topic']}" for i in open_issues) if open_issues else "")
         + "\n\n위 라운드 회의에서 결정사항·미결·액션아이템을 정리하라. 라운드를 거치며 바뀐 입장은 마지막 입장을 따른다. "
           "끝까지 합의되지 않은 쟁점은 미결에 넣는다. 논의에 없는 내용을 지어내지 마라. 한국어로 작성하라."
+        + (" 노션 사전 검토 자료의 기존 결정과 달라진 결정은 결정사항에 '변경'이라고 밝혀라." if context else "")
     )
 
 
@@ -523,6 +541,7 @@ def run_meeting(
     instruction: str = "",
     design: bool = False,
     *,
+    context: str = "",
     speak: Callable[[str, str, str], str] | None = None,
     extract: Callable[[str], str] | None = None,
     emit: Callable[..., None] | None = None,
@@ -576,10 +595,12 @@ def run_meeting(
 
             def one(aid: str, r: int = r, notes: list[str] = notes) -> Utterance:
                 if r == 1 and aid in WRITER_IDS:  # 코드젠은 1라운드에서 실행을 맡는다(기존 회의와 같다)
-                    t = _task_for(aid, _make_agent(cat[aid]), agenda, instruction, "", focus=focus[aid])
+                    t = _task_for(aid, _make_agent(cat[aid]), agenda, instruction,
+                                  f"\n{context}\n" if context else "", focus=focus[aid])
                     desc, expected = t.description, t.expected_output
                 else:
-                    desc = _round_prompt(r, roles[aid], agenda, instruction, focus[aid], prior, issues, notes)
+                    desc = _round_prompt(r, roles[aid], agenda, instruction, focus[aid], prior, issues, notes,
+                                         context)
                     expected = "입장과 근거 (지난 라운드와 중복 없이)"
                 try:
                     return Utterance(r, aid, roles[aid], speak(aid, desc, expected))
@@ -607,7 +628,7 @@ def run_meeting(
             logs.append(log)
 
         final = speak(
-            SECRETARY_ID, _final_prompt(agenda, design, utts, logs),
+            SECRETARY_ID, _final_prompt(agenda, design, utts, logs, context),
             "## 관점별 요약 / ## 결정사항 / ## 미결 / ## 액션아이템 4개 섹션의 마크다운" if design
             else "## 결정사항 / ## 미결 / ## 액션아이템 3개 섹션의 마크다운",
         )
@@ -628,6 +649,12 @@ def build_round_transcript(agenda: str, meeting: dict[str, Any]) -> str:
         lines.append(f"- {lg.round}라운드 {lg.kind}: {', '.join(cat[i].get('role', i) for i in lg.speakers)}")
         lines += [f"  - 사용자 의견: {n}" for n in lg.notes]
         lines += [f"  - 쟁점: {i['topic']}" for i in lg.issues]
+    refs = meeting.get("notion_review")
+    if refs is not None:
+        lines += ["", "## 참고한 노션 자료 (사전 검토)", ""]
+        if getattr(refs, "base_location", ""):
+            lines.append(f"- 기록 위치: {refs.base_location}")
+        lines += [f"- {h.title} ({h.location})" for h in getattr(refs, "hits", [])] or ["- 관련된 기존 자료 없음"]
     lines += ["", "## 발언 전문", ""]
     for lg in meeting["rounds"]:
         lines += [f"## {lg.round}라운드 · {lg.kind}", ""]
@@ -703,20 +730,45 @@ def dispatch(text: str, on_event: Callable[[str, dict], None] | None = None) -> 
             result = run_notion_docs(instruction)
             _history.append(f"결과({agenda}): 노션 편집안 작성")
             return result
+        rv = notion_prereview(agenda, instruction)
+        ctx = rv.context() if rv else ""
         if design or len(agent_ids) >= 2:
             from src.gui.listener import gui_listener
             with gui_listener.meeting_scope(run_id, f"회의: {agenda}"):
-                m = run_meeting(run_id, agent_ids, agenda, instruction, design, emit=gui_listener.emit)
+                m = run_meeting(run_id, agent_ids, agenda, instruction, design, context=ctx,
+                                emit=gui_listener.emit)
+            m["notion_review"] = rv
             _history.append(f"결과({agenda}): {str(m['decisions'])[:200]}")
-            _save_meeting_docs(run_id, agenda, build_round_transcript(agenda, m), str(m["decisions"]), on_event)
+            _save_meeting_docs(run_id, agenda, build_round_transcript(agenda, m), str(m["decisions"]), on_event,
+                               local_only=is_local_only(text))
             return m["decisions"]
-        crew, _ = build_crew(agent_ids, agenda, instruction)
+        crew, _ = build_crew(agent_ids, agenda, instruction, context=ctx)
         result = crew.kickoff()
         _history.append(f"결과({agenda}): {str(result)[:200]}")
         return result
 
     return {"run_id": run_id, "agents": agent_ids, "agenda": agenda, "design": design,
             "notion_docs": bool(decision.get("notion_docs")), "run": _run}
+
+
+_LOCAL_ONLY = re.compile(r"#(로컬|local)\b|노션에\s*(올리지|쓰지|기록하지|남기지)\s*않", re.I)
+
+
+def is_local_only(text: str) -> bool:
+    """회의 결과를 노션에 쓰지 않을 지시인가. `#로컬`/`#local` 태그나 '노션에 올리지 않는다' 같은 문구.
+
+    회사 자료처럼 이 프로젝트 노션에 넣으면 안 되는 회의를 거른다(노션 `0. 워크스페이스 안내`의 회사 영역 분리)."""
+    return bool(_LOCAL_ONLY.search(text))
+
+
+def notion_prereview(agenda: str, instruction: str = ""):
+    """작업 전 노션 사전 검토(src/gui/notion_context.py). 결과를 GUI 채팅에 알린다. 꺼져 있으면 None."""
+    from src.gui import notion_context
+    if not notion_context.enabled():
+        return None
+    from src.gui.listener import gui_listener
+    return notion_context.review(agenda, instruction,
+                                 emit=lambda msg: gui_listener.emit("meeting.notice", text=msg))
 
 
 def run_notion_docs(instruction: str) -> str:
@@ -738,8 +790,9 @@ def _save_meeting_docs(
     transcript: str,
     decisions: str,
     on_event: Callable[[str, dict], None] | None,
+    local_only: bool = False,
 ) -> None:
-    """초안 2건 저장 + 확인함 등록. 노션 쓰기는 승인 후 (CLAUDE.md 2단계 규칙)."""
+    """초안 2건 저장 + 확인함 등록. 노션 쓰기는 승인 후(`src/gui/review.py`의 approve). local_only면 쓰지 않는다."""
     from src.gui.review import enqueue
 
     MEETINGS_DIR.mkdir(parents=True, exist_ok=True)
@@ -757,6 +810,7 @@ def _save_meeting_docs(
         path.write_text(body, encoding="utf-8")
         docs.append({"kind": kind, "title": name, "path": str(path)})
 
-    enqueue(run_id, agenda, date, docs)
+    enqueue(run_id, agenda, date, docs, local_only=local_only)
     if on_event:
-        on_event("review.pending", {"run_id": run_id, "agenda": agenda, "docs": docs})
+        on_event("review.pending", {"run_id": run_id, "agenda": agenda, "docs": docs,
+                                    "local_only": local_only})

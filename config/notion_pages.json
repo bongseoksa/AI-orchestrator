@@ -21,17 +21,18 @@
   "AI-Interview-server": "3a1141f8-c327-8199-a393-c07870317450",
   "AI-Interview-orchestrator": "3a1141f8-c327-813b-aa0e-eedb0cfb83ce",
   "AI-orchestrator": "42d141f8-c327-80f0-bd7f-f4f6d02b5824",
+  "에이전트 작업 기록": "42e141f8-c327-804e-a8d0-f3955fd0227d",
+  "마일스톤": "42e141f8-c327-8055-b2f1-e5150a9afebf",
+  "Phase별 마일스톤 & 체크리스트": "42e141f8-c327-8055-b2f1-e5150a9afebf",
+  "산출물 레지스트리": "42e141f8-c327-80e2-91e6-cb47df2f581f",
+  "Artifact Registry": "42e141f8-c327-80e2-91e6-cb47df2f581f",
+  "의사결정 기록": "42e141f8-c327-8060-8f95-cab622773879",
+  "에이전트 회의록": "42e141f8-c327-80cb-9774-ea8d073a705b",
+  "Agent Meeting Notes": "42e141f8-c327-80cb-9774-ea8d073a705b",
 
   "프로젝트 진행": "3a1141f8-c327-81fc-9481-fc9f9c5f14a4",
-  "마일스톤": "3a1141f8-c327-8115-a75b-dec8e4336274",
-  "Phase별 마일스톤 & 체크리스트": "3a1141f8-c327-8115-a75b-dec8e4336274",
-  "산출물 레지스트리": "3a1141f8-c327-8166-8e33-dcdabdeb5dd1",
-  "Artifact Registry": "3a1141f8-c327-8166-8e33-dcdabdeb5dd1",
-  "의사결정 기록": "3a0141f8-c327-81fd-8884-e1a9447b1fc0",
 
   "회의록": "3a1141f8-c327-81f0-b3fd-cf18ec5fc34a",
-  "에이전트 회의록": "3a1141f8-c327-8192-b8a9-f79376f12139",
-  "Agent Meeting Notes": "3a1141f8-c327-8192-b8a9-f79376f12139",
 
   "Q&A DB": "3a0141f8-c327-81dd-a1a2-f103d25b61bc"
 }

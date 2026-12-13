@@ -1,6 +1,7 @@
 """AI Interview Orchestrator — CrewAI 실행 엔트리포인트"""
 
 import sys
+from pathlib import Path
 
 from src.config.llm import LocalLLMUnavailable
 from src.config.crew_logger import crew_logger  # noqa: F401 — 이벤트 버스 자동 등록
@@ -220,9 +221,13 @@ def run_notion():
 
 
 def run_notion_edit():
-    """AI 기반 노션 편집 — 검색 결과를 AI가 검증하여 정확한 블록 편집"""
+    """AI 기반 노션 편집 — 검색 결과를 AI가 검증하여 블록 단위로 편집하고 노션에 반영한다.
+    `--dry-run`이면 편집안만 쓴다."""
+    dry = "--dry-run" in sys.argv
+    if dry:
+        sys.argv.remove("--dry-run")
     if len(sys.argv) < 4:
-        print("사용법: python main.py notion-edit <페이지> <편집 지시>")
+        print("사용법: python main.py notion-edit [--dry-run] <페이지> <편집 지시>")
         print('  예시: python main.py notion-edit 의사결정 "Step 4 상태를 완료로 변경"')
         print('  예시: python main.py notion-edit 기획서 "카테고리 수를 9개에서 10개로 수정"')
         sys.exit(1)
@@ -236,10 +241,27 @@ def run_notion_edit():
     inputs = {
         "page": page,
         "edit_instruction": instruction,
+        "mode": "편집안만" if dry else "반영",
     }
-    result = NotionEditCrew().crew().kickoff(inputs=inputs)
-    print("\n=== 노션 편집안 작성 완료 (반영은 브라우저 UI) ===")
+    from src.tools import notion_tools as NT
+    NT.WRITE_LOG.clear()
+    result = NotionEditCrew(apply=not dry).crew().kickoff(inputs=inputs)
+    print("\n=== 노션 편집안 작성 완료 ===" if dry else "\n=== 노션 편집 반영 완료 (결과: output/notion-edit-result.md) ===")
     print(result)
+    if not dry:
+        # 에이전트 보고가 아니라 실제 도구 호출로 반영 여부를 적는다
+        writes = list(NT.WRITE_LOG)
+        lines = [f"- {name}: {target}" for name, target in writes] or ["- 없음"]
+        note = "\n\n## 실제 노션 쓰기 (코드 기록)\n" + "\n".join(lines) + "\n"
+        if not writes:
+            note += "\n경고: 노션 쓰기 도구가 한 번도 성공하지 않았다. 위 보고의 '반영됨'은 사실이 아니다.\n"
+            print("\n[경고] 노션 쓰기 도구 호출 0건. 에이전트의 '반영됨' 보고를 믿지 말고 다시 실행하세요.")
+        out = Path(__file__).resolve().parent / "output" / "notion-edit-result.md"
+        if out.exists():
+            out.write_text(out.read_text(encoding="utf-8") + note, encoding="utf-8")
+        print(f"  실제 노션 쓰기: {len(writes)}건")
+        if not writes:
+            sys.exit(2)
     return result
 
 
@@ -276,7 +298,7 @@ COMMANDS = {
     "review": ("외부인사 리뷰", run_review),
     "codegen": ("코드 생성 (codegen <repo> <task>)", run_codegen),
     "notion": ("노션 조작 (notion list|read|write|search|...)", run_notion),
-    "notion-edit": ("AI 노션 편집 (notion-edit <페이지> <지시>)", run_notion_edit),
+    "notion-edit": ("AI 노션 편집 반영 (notion-edit [--dry-run] <페이지> <지시>)", run_notion_edit),
     "gui": ("에이전트 사무실 GUI 실행", run_gui),
     "artifacts": ("산출물 레지스트리 동기화 (로컬→노션)", run_artifacts),
     "meetings": ("에이전트 회의록 동기화 (3개 레포→노션)", run_meetings),

@@ -5,7 +5,7 @@ GUI 지시("노션 ... 최신화", `@docs`)가 오면 dispatch가 이 모듈을 
   1) 사실 수집은 코드가 한다(LLM 없음): 레포 사실 시트 + 노션 페이지 본문(H2 섹션별)
   2) 서기에이전트는 섹션 하나와 사실 시트만 보고 낡은 블록의 연산을 쓴다
   3) 코드가 섹션 결과를 모아 CLAUDE.md "노션 작성 원칙"의 편집안 형식으로 저장한다
-노션에는 쓰지 않는다. 반영은 브라우저 UI에서 한다.
+이 모듈은 편집안만 만든다. 반영은 노션 편집 에이전트가 한다(`python main.py notion-edit`, GUI `@notion-editor`).
 """
 
 from __future__ import annotations
@@ -87,9 +87,9 @@ def repo_facts(today: str | None = None) -> str:
 ## GUI (에이전트 사무실, `src/gui/`)
 - `python main.py gui` → `http://127.0.0.1:8765`. GUI는 `master`에 합쳐져 있다(커밋 `6c8d09b`)
 - 지시 채팅: @멘션 또는 라우터(`gemma4:12b`)가 담당을 고른다. 1명이면 작업, 2명 이상이면 라운드 회의(최대 3라운드), `@design`은 디자인 회의
-- 노션 문서 지시("노션"+"최신화/반영/수정" 등) 또는 `@docs`는 라우터를 거치지 않고 서기에이전트가 편집안을 만든다(`output/notion-update-draft.md`). 노션에는 쓰지 않는다
+- 노션 문서 지시("노션"+"최신화/반영/수정" 등) 또는 `@docs`는 라우터를 거치지 않고 서기에이전트가 편집안을 만든다(`output/notion-update-draft.md`). 반영은 노션 편집 에이전트가 노션 API로 한다
 - 쓰기 권한 에이전트(`codegen-developer`)는 @멘션으로만 부른다
-- 확인함: 승인은 회의 초안 확정만 하고 노션에 쓰지 않는다(`output/_review/approved/`)
+- 확인함: 승인하면 회의록을 노션 `에이전트 회의록` 하위 페이지로, 결정사항을 `의사결정 기록` 끝에 쓴다(`src/gui/review.py`). `#로컬` 회의는 쓰지 않는다
 - 환경 점검(`src/gui/health.py`, `GET /api/health`): Ollama와 노션 연동 페이지 접근을 확인해 채팅에 `점검 경고`로 띄운다. 작업 중 노션 API 오류는 `노션 접근 오류`로 뜬다
 
 ## 구조 (개수는 파일 수)
@@ -165,7 +165,7 @@ def build_draft(today: str, facts: str, results: list[tuple[str, str]], notes: l
     lines = [f"# Notion 편집안 — `{TARGET_PAGE}`", "",
              f"기준: {today}, 레포 `AI-orchestrator` 브랜치 `{branch}` 커밋 `{head}`",
              "작성: 서기관리 에이전트(로컬 모델, GUI 지시). 사실 근거: `output/notion-repo-facts.md`(코드에서 자동 수집)",
-             "반영: 노션 작성 원칙에 따라 검토 후 브라우저 UI에서 한다. 이 파일은 노션에 쓰지 않는다", ""]
+             "반영: 노션 편집 에이전트가 이 편집안을 노션 API로 반영한다(`python main.py notion-edit`)", ""]
     for title, out in results:
         lines += [f"## {TARGET_PAGE} › {title}", "", out.strip() or "변경 없음 — 출력 없음", ""]
     lines += ["## 바꾸지 않기로 한 항목", "", "- 각 섹션의 '변경 없음' 줄을 본다", "",
@@ -206,4 +206,4 @@ def run(instruction: str, emit: Callable[[str], None] | None = None,
     changed = sum(len(re.findall(r"^### 변경 \d+", out, re.M)) for _, out in results)
     return (f"노션 `{TARGET_PAGE}` 편집안을 만들었습니다: 섹션 {len(sections)}개, 변경 {changed}건.\n"
             f"- 편집안: `output/notion-update-draft.md`\n- 사실 시트: `output/notion-repo-facts.md`\n"
-            "노션 반영은 노션 작성 원칙에 따라 편집안 검토 후 브라우저 UI에서 합니다.")
+            "노션 반영은 노션 편집 에이전트가 합니다: `python main.py notion-edit <페이지> \"편집안 반영\"` 또는 채팅 `@notion-editor`.")
