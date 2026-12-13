@@ -484,7 +484,7 @@ Claude Code가 R0 에이전트 산출물(`output/renewal/r0-*.md`, 아키텍처,
 ### 11-3. 하지 않았거나 미룬 것
 
 - `src/gui/dispatch.py` 모듈 분리와 `prompts/*.md`로 프롬프트 옮기기: 동작을 바꾸지 않는 정리라 이번 구현에서 미뤘다. 새 기능은 `src/core/`에 모듈로 두어 `dispatch.py`에는 연결 코드만 더했다.
-- `projects/<프로젝트>/context.md`와 Crew `tasks.yaml`의 프로젝트 설명 분리: 지금 프로젝트가 하나라 효과가 작아 미뤘다.
+- Crew `tasks.yaml`의 프로젝트 설명 분리: 미뤘다. `projects/<프로젝트>/context.md`는 2026-12-13에 GUI 경로에만 연결했다(`src/core/project.py`, 워크스페이스 설정 `project`, `notion.project_page`). 점하나 회의가 프로젝트 맥락 없이 열려 다른 프로젝트 기록으로 흐른 일이 계기다. CLI Crew는 아직 읽지 않는다.
 - 오케스트 부서의 사실 확인 질문(리더에게 묻기): 회의마다 호출이 늘어 미뤘다. 지금은 종료 기록, 추적 항목, 기록 대조만 한다.
 - 작업 가설 기록(`hypotheses`): 필드만 있고 쓰는 곳이 없다.
 

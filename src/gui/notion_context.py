@@ -275,6 +275,15 @@ def review(agenda: str, instruction: str = "", emit: Callable[[str], None] | Non
     return rv
 
 
+def _project_page() -> str:
+    """현재 워크스페이스 설정의 `notion.project_page`(노션 페이지 이름). 없으면 빈 문자열."""
+    try:
+        from src.core.workspace import current
+        return str((current().notion or {}).get("project_page") or "")
+    except Exception:
+        return ""
+
+
 def _review_fresh(kws: list[str]) -> Review:
     if not nt._get_token():
         return Review(kws, error="NOTION_TOKEN이 없습니다")
@@ -289,13 +298,21 @@ def _review_fresh(kws: list[str]) -> Review:
         return Review(kws, error=f"`{SCOPE_ANCHOR}` 페이지나 그 상위 페이지를 읽지 못했습니다")
     scope_id = _norm(anchor_chain[-2][0])
 
-    base_id = nt.PAGE_ID_MAP.get(BASE_PAGE)
+    # 워크스페이스에 프로젝트 페이지가 있으면 그 페이지와 하위 페이지만 본다(다른 프로젝트 기록이 섞이지 않게)
+    project_page = _project_page()
+    base_id = nt.PAGE_ID_MAP.get(project_page or BASE_PAGE)
+    if project_page:
+        if not base_id:
+            return Review(kws, error=f"`config/notion_pages.json`에 프로젝트 페이지 `{project_page}`가 없습니다")
+        scope_id = _norm(base_id)
     base_location = ""
     candidates: list[str] = []
     if base_id:
         chain = rd.ancestors(base_id)
         if chain:
             base_location = " > ".join(t for _, t in chain)
+            if project_page:
+                candidates.append(base_id)  # 프로젝트 페이지 본문이 핵심 자료다
             candidates += rd.child_pages(base_id, depth=2)  # 묶음 페이지 자체는 안내문이라 뺀다
     base_set = {_norm(c) for c in candidates}
 

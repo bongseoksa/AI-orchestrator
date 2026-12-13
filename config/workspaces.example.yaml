@@ -12,7 +12,8 @@ workspaces:
       web: ../AI-Interview-web
       server: ../AI-Interview-server
       orchestrator: .
-    project: ""                        # 프로젝트 맥락 파일 연결용 자리. 아직 쓰는 곳 없음(docs/renewal.md 11-3)
+    project: ""                        # 프로젝트 맥락 파일(예: projects/tarot-saju/context.md). GUI 회의, 단독 작업, 리더 배정 프롬프트 앞에 붙는다
+    # notion.project_page: 노션 사전 검토를 이 페이지(config/notion_pages.json 이름)와 하위 페이지로 좁힌다
     notion:
       enabled: true
       pages: config/notion_pages.json

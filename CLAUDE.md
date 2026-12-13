@@ -54,6 +54,7 @@
 ```
 agents/               # 에이전트 YAML 정의 원본 (11개, 부서 리더 페르소나)
   departments/        # 부서 정의 (리더, 구성원, 역할 그룹, 도구, 결정 영역). docs/renewal.md 5-3
+projects/             # 프로젝트 맥락 파일(<프로젝트>/context.md). 워크스페이스 설정의 `project`가 가리킨다
 config/
   notion_pages.json   # 노션 페이지 이름 ↔ ID 매핑 (유일한 원본)
   workspaces.example.yaml  # 워크스페이스 설정 예시. 실제 설정 config/workspaces.yaml은 gitignored(회사 정보는 여기만)
@@ -68,6 +69,7 @@ src/
     human.py          # 사람 확인 항목 큐, 자체 확정 내역, 뒤집기
     departments.py    # 부서 로드, 리더 자기 배정, 회의 필요 판단, 부서 안 토의, 비판적 페르소나
     decisions.py      # 쟁점 분류, 결정안, 결정 컨펌, 기록 대조
+    project.py        # 프로젝트 맥락: 워크스페이스 설정 `project` 파일을 회의, 단독 작업, 리더 배정 프롬프트 앞에 붙인다
   config/
     llm.py            # Ollama LLM 설정 (로컬 전용 가드, 2-Tier 슬롯: 기본 둘 다 12B, ORCH_HIGH_PERF_MODEL로 Tier 1 변경)
     crew_logger.py    # Crew 실행 로거 (BaseEventListener 기반, logs/)
@@ -81,7 +83,7 @@ src/
     listener.py       # CrewAI 이벤트 캡처 (콘솔 + JSONL(gui_data/sessions/) + WS)
     runner.py         # 순차 실행 큐 (방 하나, ThreadPoolExecutor(1), 대기열, 거절 없음)
     dispatch.py       # 지시 채팅 — 대상 판별 → 작업 구분 → 라우터/리더 자기 배정 → 부서 안 토의 → 라운드 회의(최대 5라운드, 20분) → 결정 컨펌 + 디자인 회의 패널 + 노션 문서 작업
-    notion_context.py # 노션 사전 검토 — 회의, 단독 작업 시작 전에 관련 노션 자료의 주제, 위치, 내용을 읽어 프롬프트 맥락과 회의록에 넣는다(읽기 전용, Projects 아래만, 세션 안 같은 주제는 재사용)
+    notion_context.py # 노션 사전 검토 — 회의, 단독 작업 시작 전에 관련 노션 자료의 주제, 위치, 내용을 읽어 프롬프트 맥락과 회의록에 넣는다(읽기 전용, Projects 아래만, 워크스페이스 설정 `notion.project_page`가 있으면 그 페이지와 하위만, 세션 안 같은 주제는 재사용)
     notion_docs.py    # 노션 문서 작업 — 코드가 레포 사실 시트와 노션 `AI-orchestrator` 본문을 모으고, 서기에이전트(로컬 모델)가 H2 섹션별로 편집안을 쓴다
     review.py         # 확인함 — 파일 기반 승인 큐 (워크스페이스 저장 경로/_review/). 승인하면 회의록을 노션 `에이전트 회의록` 하위 페이지로, 결정사항을 `의사결정 기록` 끝에 쓴다(`#로컬` 회의는 제외)
     progress.py       # 진행 판정 — 상단 '진행중' 표시의 근거. Ollama 응답 조각, 도구 실행이 있을 때만 진행중 (`/api/status`의 progress)
