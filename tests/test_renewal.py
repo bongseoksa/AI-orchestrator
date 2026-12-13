@@ -854,6 +854,14 @@ def t_self_assign_only_router_candidates():
     finally:
         D.dept_llm = orig
 
+def t_resolve_dotdot_new_file_from_repo_root():
+    # `../tarot-saju/새파일`은 이 레포 루트 기준이다. 예전에는 새 파일(아직 없음)이면 레포 상위 폴더 기준으로
+    # 풀려 한 단계 위(workspace/tarot-saju)를 가리켰고, 워크스페이스 검사에서 '허용 범위 밖'으로 막혔다
+    from src.tools import file_tools as FT
+    assert FT._resolve("../no-such-repo/src/new.test.tsx").resolve() == \
+        (ROOT.parent / "no-such-repo" / "src" / "new.test.tsx").resolve()
+
+
 if __name__ == "__main__":
     for name, fn in [(k[2:], v) for k, v in sorted(globals().items()) if k.startswith("t_")]:
         check(name, fn)

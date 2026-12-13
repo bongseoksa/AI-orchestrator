@@ -381,7 +381,7 @@ def repo_hint() -> str:
 
 
 def _task_for(aid: str, agent: Agent, agenda: str, instruction: str, ctx: str, first: bool = True,
-              focus: str = "") -> Task:
+              focus: str = "", solo: bool = False) -> Task:
     """쓰기 권한이 있는 에이전트에겐 '의견'이 아니라 '실행'을 시킨다.
 
     지시 원문(instruction)을 그대로 넣는다. agenda는 40자 제목이라 조건·제약이
@@ -399,6 +399,20 @@ def _task_for(aid: str, agent: Agent, agenda: str, instruction: str, ctx: str, f
                 f"마지막에 생성·수정한 파일 경로 목록을 한국어로 보고하라."
             ),
             expected_output="생성·수정한 파일 경로 목록과 각 파일의 역할 요약",
+            agent=agent,
+        )
+    if solo:  # 단독 작업은 의견이 아니라 지시한 산출물을 낸다(입장만 쓰고 끝나는 것을 막는다)
+        return Task(
+            description=(
+                f"[작업] {agenda}\n{detail}{ctx}\n"
+                f"당신은 '{agent.role}'로서 이 작업을 혼자 끝까지 수행한다. 다른 직군을 흉내내지 마라.\n"
+                f"{repo_hint()}\n"
+                f"1) 지시에 나온 파일은 read_file/list_directory로 직접 읽어 확인한다. 경로는 위 절대 경로를 붙여 쓴다.\n"
+                f"2) 계획, 입장, 다음 단계 제안만 쓰고 끝내지 마라. 지시가 요구한 산출물(표, 숫자, 목록)을 이 답변 안에서 완성한다.\n"
+                f"3) 확인한 사실에는 근거(파일 경로, URL)를, 확인 못 한 값에는 '가정'을 붙인다.\n"
+                f"한국어로 답하고, 마크다운 제목(#)은 쓰지 말고 굵은 글씨, 불릿, 표로 구조화하라."
+            ),
+            expected_output="지시가 요구한 산출물 자체(표, 숫자, 목록)와 근거. 계획이나 입장 표명만으로는 안 된다",
             agent=agent,
         )
     # 순차 릴레이라 앞 발언이 context로 들어온다. 지시가 모두 같으면 뒤 발언자가
@@ -448,7 +462,7 @@ def build_crew(
 
     tasks = [
         _task_for(aid, m, agenda, instruction, ctx, first=(i == 0),
-                  focus=DESIGN_PANEL.get(aid, "") if design else "")
+                  focus=DESIGN_PANEL.get(aid, "") if design else "", solo=not is_meeting)
         for i, (aid, m) in enumerate(zip(member_ids, members))
     ]
 
@@ -1317,7 +1331,8 @@ def _execute(ws: Any, task_id: str, run_id: str, agent_ids: list[str], agenda: s
             return result
         rv = notion_prereview(agenda, instruction)
         from src.core import project as PJ
-        ctx = "\n\n".join(x for x in (PJ.context(ws), resume, brief, rv.context() if rv else "") if x)
+        ctx = "\n\n".join(x for x in (PJ.context(ws), resume, brief, rv.context() if rv else "",
+                                     C.named_files(ws, instruction)) if x)
         if decision.get("agenda_items"):
             ctx += "\n\n[함께 정할 것 — 리더 자기 배정에서 나온 안건]\n" + "\n".join(
                 f"- {x}" for x in decision["agenda_items"])
