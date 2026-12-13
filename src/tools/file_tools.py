@@ -20,7 +20,7 @@ def _resolve(path_str: str) -> Path:
     """상대경로 해석. 실행 위치(cwd)에 기대지 않는다.
     이 레포 루트 기준(`CLAUDE.md`, `src/...`, `.`)을 먼저 보고, 없으면 레포 상위 폴더 기준
     (`AI-orchestrator/...`, `AI-Interview-web/...`)으로 본다. 그 사이에 워크스페이스 대상 레포 안에 그 경로가
-    있으면 그 레포 기준으로 본다(에이전트가 `apps/web/src`처럼 레포 안 경로만 쓰는 경우). 새 파일은 첫 폴더가 상위 폴더의 레포면 그 레포에 둔다.
+    있으면 그 레포 기준으로 본다(에이전트가 `apps/web/src`처럼 레포 안 경로만 쓰는 경우). 새 파일은 부모 폴더가 대상 레포에만 있으면 그 레포에, 첫 폴더가 상위 폴더의 레포면 그 레포에 둔다.
     `..`로 시작하면 워크스페이스 설정(`../tarot-saju`)과 같이 늘 이 레포 루트 기준이다. 새 파일도 마찬가지다."""
     p = Path(path_str).expanduser()
     if p.is_absolute():
@@ -32,6 +32,10 @@ def _resolve(path_str: str) -> Path:
     for repo in _workspace_repos():  # 대상 레포 기준(`apps/web/src` 같은 레포 안 경로)
         if (repo / p).exists():
             return repo / p
+    if not (ORCH_ROOT / p).parent.exists():  # 새 파일: 부모 폴더가 대상 레포에만 있으면 그 레포
+        for repo in _workspace_repos():
+            if (repo / p).parent.is_dir():
+                return repo / p
     if (PROJECT_BASE / p).exists() or (p.parts and (PROJECT_BASE / p.parts[0]).is_dir()):
         return PROJECT_BASE / p
     return ORCH_ROOT / p
