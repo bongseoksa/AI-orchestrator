@@ -32,7 +32,38 @@ async def _bind_bus() -> None:
     event_bus.bind_loop(asyncio.get_running_loop())
     gui_listener._broadcast = event_bus.broadcast_threadsafe
     notion_tools.ERROR_HOOKS.append(_notion_error)
+    _bind_human()
+    try:
+        from src.gui.dispatch import recover_unfinished
+        recover_unfinished()
+    except Exception as e:
+        print(f"[startup] 끊긴 실행 정리 실패: {e}")
     threading.Thread(target=announce_health, name="health", daemon=True).start()
+
+
+def _submit(d: dict[str, Any]) -> None:
+    """dispatch 결과를 실행 큐에 넣는다(지시 채팅과 사람 확인 응답이 같이 쓴다)."""
+    mode = ("노션 편집안" if d.get("notion_docs") else
+            "디자인 회의" if d.get("design") else ("회의" if len(d["agents"]) >= 2 else "작업"))
+    queued = crew_runner.queued + (1 if crew_runner.is_busy else 0)
+    _emit("router.decided", run_id=d["run_id"],
+          text=f"[{mode}] {d['agenda']} — {', '.join(d['agents'])}"
+          + (f" · 작업 {d['task_id']}" if d.get("task_id") else "")
+          + (f" · 대기열 {queued}번째" if queued else ""))
+    crew_runner.run(d["agenda"], d["run"], run_id=d["run_id"])
+
+
+def _bind_human() -> None:
+    """사람 확인 항목 이벤트를 버스로 보내고, 답이 오면 다음 단계(재배정, 작업 연결)를 잇는다."""
+    from src.core import human
+    from src.gui.dispatch import register_human_handlers
+
+    def relay(kind: str, item: dict[str, Any]) -> None:
+        _emit(kind, run_id=item.get("run_id"),
+              text=json.dumps({k: item.get(k) for k in ("id", "kind", "title", "workspace", "task_id")},
+                              ensure_ascii=False))
+    human.subscribe(relay)
+    register_human_handlers(_submit, on_event=lambda t, p: _emit(t, **p))
 
 
 # ── 환경 점검 — 사용자가 알아야 대응할 수 있는 문제를 채팅에 띄운다 ──
@@ -93,12 +124,15 @@ def get_status() -> dict[str, Any]:
 
     s = crew_runner.current
     progress = tracker.snapshot(crew_runner.is_busy)  # '진행중' 표시의 근거 (src/gui/progress.py)
+    waiting = [{"run_id": w.run_id, "agenda": w.crew} for w in crew_runner.waiting]
     if s is None:
-        return {"busy": False, "queued": crew_runner.queued, "progress": progress}
+        return {"busy": False, "queued": crew_runner.queued, "waiting": waiting, "progress": progress}
     return {
         "busy": crew_runner.is_busy,
         "progress": progress,
         "queued": crew_runner.queued,
+        "waiting": waiting,
+        "run_id": s.run_id,
         "crew": s.crew,
         "status": s.status.value,
         "started_at": s.started_at.isoformat() if s.started_at else None,
@@ -144,15 +178,47 @@ def post_message(text: str = Body(..., embed=True)) -> dict[str, Any]:
               text=f"다음 라운드에 반영합니다: {d['note']}")
         return {"interjected": d["interjected"]}
     if d.get("ask"):
-        _emit("router.decided", text=d["ask"])
-        return {"ask": d["ask"]}
+        _emit("router.decided", text=d["ask"] + (" — 내 할 일 탭에서 정해 주세요." if d.get("human") else ""))
+        return {"ask": d["ask"], "human": d.get("human")}
 
-    mode = ("노션 편집안" if d.get("notion_docs") else
-            "디자인 회의" if d.get("design") else ("회의" if len(d["agents"]) >= 2 else "작업"))
-    _emit("router.decided", run_id=d["run_id"],
-          text=f"[{mode}] {d['agenda']} — {', '.join(d['agents'])}")
-    crew_runner.run(d["agenda"], d["run"], run_id=d["run_id"])
-    return {"run_id": d["run_id"], "agents": d["agents"], "agenda": d["agenda"], "mode": mode}
+    _submit(d)
+    return {"run_id": d["run_id"], "agents": d["agents"], "agenda": d["agenda"],
+            "task_id": d.get("task_id"), "workspace": d.get("workspace")}
+
+
+# ── 사람 확인 항목 — 내 할 일 탭 (docs/renewal.md 5-7) ──
+
+@app.get("/api/human")
+def human_list() -> dict[str, Any]:
+    from src.core import human
+    return {"pending": human.pending(), "self_confirmed": human.self_confirmed_list(),
+            "reviews": review.pending()}
+
+
+@app.post("/api/human/{item_id}")
+def human_resolve(item_id: str, choice: str = Body(...), note: str = Body("")) -> dict[str, Any]:
+    from src.core import human
+    out = human.resolve(item_id, choice, note)
+    return {k: v for k, v in out.items() if k != "item"} | ({"kind": out["item"]["kind"]} if out.get("item") else {})
+
+
+@app.post("/api/human-override")
+def human_override(workspace: str = Body(...), ref: str = Body(...), value: str = Body(...),
+                   note: str = Body("")) -> dict[str, Any]:
+    from src.core import human
+    return human.override(workspace, ref, value, note)
+
+
+@app.get("/api/tasks")
+def task_list() -> list[dict[str, Any]]:
+    from src.core import tasks
+    from src.core.workspace import registry
+    out = []
+    for ws in registry().items.values():
+        for t in tasks.all_tasks(ws):
+            out.append({k: t.get(k) for k in ("task_id", "workspace", "title", "target", "status", "updated_at")}
+                       | {"runs": len(t.get("runs", []))})
+    return sorted(out, key=lambda t: t.get("updated_at") or "", reverse=True)
 
 
 # ── 재접속 복원 ──

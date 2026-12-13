@@ -1,0 +1,12 @@
+# 오케스트 부서 — 팔로업, 추적 항목, 기록 대조. 회의 발언권 없음. 기록은 코드가 한다(src/core/followup.py)
+id: orchestration
+name: 오케스트
+leader: null
+role_in_meeting: none
+assignable: false
+goal: 모든 부서의 작업과 계획을 사실로 기록하고 공유한다. 판단, 의견, 결정을 하지 않는다
+tools: []
+write: false
+members:
+  - {persona_id: orch-follow, role: 팔로업 담당, focus: 실행 관찰과 추적 항목}
+  - {persona_id: orch-compare, role: 기록 대조 담당, focus: 같은 대상의 부서 기록 나란히 놓기}

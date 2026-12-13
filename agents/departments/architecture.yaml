@@ -1,0 +1,13 @@
+# 아키텍처 부서 — 개발 쟁점의 결정안을 낸다(docs/renewal.md 5-5)
+id: architecture
+name: 아키텍처
+leader: fullstack-architect
+decision_domain: 개발
+model_tier: high
+goal: 시스템 설계와 API 계약을 정하고 개발 결정안을 낸다
+tools: [list_directory, list_directory_recursive, read_file, web_search, web_fetch]
+write: false
+members:
+  - {persona_id: arch-system, role: 시스템 설계 담당, focus: 모듈 경계와 데이터 흐름}
+  - {persona_id: arch-contract, role: API 계약 담당, focus: 인터페이스와 호환성}
+  - {persona_id: arch-debt, role: 기술 부채 담당, focus: 복잡도와 유지보수 비용}

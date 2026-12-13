@@ -17,6 +17,16 @@ from src.gui import review as R
 
 L._fetch_models = lambda timeout=5: {"gemma4:12b"}  # 서버 조회 없이 Agent를 만든다
 
+# 테스트 전용 워크스페이스: 저장 경로를 임시 폴더로 돌려 실제 output/을 건드리지 않는다
+from src.core import workspace as W  # noqa: E402
+
+TEST_STORE = R.PROJECT_ROOT / "output" / "_test_dispatch"
+shutil.rmtree(TEST_STORE, ignore_errors=True)
+W.set_registry(W.Registry({"default": "personal", "workspaces": {"personal": {
+    "roots": [str(R.PROJECT_ROOT.parent)], "repos": {"orchestrator": str(R.PROJECT_ROOT)},
+    "notion": {"enabled": True, "pages": "config/notion_pages.json"},
+    "storage": str(TEST_STORE / "personal"), "sessions": str(TEST_STORE / "sessions")}}}))
+
 PASS = []
 
 
@@ -263,13 +273,64 @@ def t_round_meeting_parallel_keeps_order():
     assert [u.agent_id for u in m["utterances"] if u.round == 1] == ids, "병렬이어도 발언 순서는 참석자 순서"
 
 
+class _Clock:
+    """가짜 시계. 발언 스텁이 부를 때마다 정한 만큼 시간이 흐른다."""
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+_ISSUE = '{"agreed":["a"],"issues":[{"topic":"t","agents":["qa-engineer"]}]}'
+
+
 def t_round_meeting_time_limit():
-    t = iter([0, 10_000, 10_000, 10_000])
-    rec = _Rec()
+    # 라운드 중 시간이 다 흐르면 다음 라운드를 열지 않고 정리로 넘어간다(정리 시간 확보)
+    clk = _Clock()
+    rec = _Rec(on_call=lambda r, aid: setattr(clk, "t", clk.t + (400 if r else 0)))
     m = D.run_meeting("t6", ["product-manager", "qa-engineer"], "x", speak=rec,
-                      extract=lambda _p: '{"issues":[{"topic":"t","agents":["qa-engineer"]}]}',
-                      time_limit=60, clock=lambda: next(t))
+                      extract=lambda _p: _ISSUE, time_limit=1200, clock=clk)
     assert len(m["rounds"]) == 1 and rec.round(0) == ["doc-secretary"], "시간 상한이면 바로 최종 정리"
+    assert "시간 상한" in m["stop_reason"]
+    assert "위임 보고서" in m["decisions"] and "t" in m["decisions"], "쟁점이 남으면 위임 보고서를 붙인다"
+
+
+def t_round_meeting_time_cap_is_fixed_20min():
+    # 환경변수나 인자로 20분을 넘길 수 없다
+    assert D.TIME_LIMIT_SEC <= 20 * 60 and D.MAX_ROUNDS <= 5
+    clk = _Clock()
+    rec = _Rec(on_call=lambda r, aid: setattr(clk, "t", clk.t + (300 if r else 0)))
+    m = D.run_meeting("t6b", ["product-manager", "qa-engineer"], "x", speak=rec,
+                      extract=lambda _p: _ISSUE, time_limit=10 ** 6, clock=clk)
+    assert m["elapsed_sec"] <= 20 * 60, f"20분 안에 끝나야 한다: {m['elapsed_sec']}"
+    assert len(m["rounds"]) == 1
+
+
+def t_round_meeting_five_rounds_cap():
+    rec = _Rec()
+    m = D.run_meeting("t6c", ["product-manager", "qa-engineer"], "x", speak=rec, extract=lambda _p: _ISSUE,
+                      max_rounds=5)
+    assert len(m["rounds"]) == 5, "쟁점이 끝까지 남으면 5라운드에서 멈춘다"
+    assert "라운드 상한" in m["stop_reason"] and "위임 보고서" in m["decisions"]
+    assert m["rounds"][3].kind == "쟁점 좁히기" and m["rounds"][4].kind == "최종 입장"
+
+
+def t_round_meeting_speaker_timeout():
+    # 발언마다 남은 시간 안의 타임아웃. 못 끝낸 발언은 '시간 초과로 발언 없음'으로 남고 회의는 이어 간다
+    rec = _Rec(delay=lambda aid: 6.0 if aid == "qa-engineer" else 0.0)
+    m = D.run_meeting("t6d", ["product-manager", "qa-engineer"], "x", speak=rec,
+                      extract=lambda _p: '{"issues":[]}', time_limit=4)
+    r1 = {u.agent_id: u for u in m["utterances"] if u.round == 1}
+    assert r1["product-manager"].text and not r1["qa-engineer"].text
+    assert r1["qa-engineer"].error.startswith(D.TIMEOUT_TEXT)
+
+
+def t_round_meeting_secretary_timeout_minimal_report():
+    rec = _Rec(delay=lambda aid: 6.0 if aid == "doc-secretary" else 0.0)
+    m = D.run_meeting("t6e", ["product-manager", "qa-engineer"], "x", speak=rec,
+                      extract=lambda _p: '{"issues":[]}', time_limit=3)
+    assert m["decisions"].startswith("## 위임 보고서"), "서기 정리가 안 끝나면 코드가 최소 위임 보고서를 만든다"
 
 
 def t_round_meeting_failed_speaker_continues():
@@ -411,10 +472,8 @@ def t_all_agent_yaml_parses():
 # ── 5. 확인함 왕복 (07 §7) ──
 
 def t_review_roundtrip():
-    tmp = R.PROJECT_ROOT / "output" / "_review_test"
+    tmp = W.current().storage / "_review"
     doc_dir = R.PROJECT_ROOT / "output" / "_meetings_test"
-    orig = R.REVIEW_DIR
-    R.REVIEW_DIR = tmp
     try:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(doc_dir, ignore_errors=True)
@@ -450,7 +509,7 @@ def t_review_roundtrip():
                 calls.append((self.name, kw))
                 return self.out
 
-        orig = NT.create_notion_child_page, NT.append_to_notion_page
+        orig_nt = NT.create_notion_child_page, NT.append_to_notion_page
         NT.create_notion_child_page = Fake("child", "자식 페이지 생성 완료: x")
         NT.append_to_notion_page = Fake("append", "Notion 페이지에 1개 블록 추가 완료")
         try:
@@ -477,9 +536,8 @@ def t_review_roundtrip():
             r = R.approve("run4")
             assert r["ok"] is True and calls == [] and "로컬 전용" in r["results"][0]["result"], r
         finally:
-            NT.create_notion_child_page, NT.append_to_notion_page = orig
+            NT.create_notion_child_page, NT.append_to_notion_page = orig_nt
     finally:
-        R.REVIEW_DIR = orig
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(doc_dir, ignore_errors=True)
 
@@ -679,4 +737,5 @@ def t_prereview_reaches_prompts_and_transcript():
 if __name__ == "__main__":
     for name, fn in [(k[2:], v) for k, v in sorted(globals().items()) if k.startswith("t_")]:
         check(name, fn)
+    shutil.rmtree(TEST_STORE, ignore_errors=True)
     print(f"\n{len(PASS)} passed")

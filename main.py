@@ -129,6 +129,11 @@ def run_codegen():
 
     target_repo = str(REPO_PATHS[repo_key])
     task_desc = " ".join(sys.argv[3:])
+    from src.core.workspace import registry, run_scope
+    ws_id = repo_key.split("/", 1)[0] if "/" in repo_key else registry().default_id
+    if not registry().get(ws_id).allows("file_write"):
+        print(f"워크스페이스 '{ws_id}'는 파일 쓰기를 허용하지 않습니다(읽기 전용 분석만).")
+        sys.exit(1)
 
     print(f"  대상 레포: {target_repo}")
     print(f"  작업: {task_desc}")
@@ -137,7 +142,8 @@ def run_codegen():
         "task_description": task_desc,
         "target_repo": target_repo,
     }
-    result = CodegenCrew().crew().kickoff(inputs=inputs)
+    with run_scope(ws_id):  # 파일 도구가 이 워크스페이스의 경로만 허용한다
+        result = CodegenCrew().crew().kickoff(inputs=inputs)
     print("\n=== 코드 생성 완료 ===")
     print(result)
     return result

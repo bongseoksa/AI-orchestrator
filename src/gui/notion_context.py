@@ -47,6 +47,10 @@ _WORD = re.compile(r"[0-9A-Za-z가-힣][0-9A-Za-z가-힣._+-]*")
 
 
 def enabled() -> bool:
+    """켜져 있고, 현재 워크스페이스가 노션을 쓸 때만 돈다(`work`는 노션 읽기도 끈다, docs/renewal.md 5-8)."""
+    from src.core.workspace import current
+    if not current().notion_enabled:
+        return False
     return os.getenv("ORCH_NOTION_PREREVIEW", "1").strip().lower() not in ("0", "false", "no", "off")
 
 

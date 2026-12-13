@@ -1,0 +1,33 @@
+# 워크스페이스 설정 예시 (docs/renewal.md 5-8)
+# 복사해서 config/workspaces.yaml로 쓴다. config/workspaces.yaml은 git에 올리지 않는다.
+# 회사 이름, 실제 회사 레포 경로는 로컬 파일에만 적는다. 아래 경로는 모두 가짜다.
+# 상대 경로는 이 레포 루트 기준이다. 파일이 없으면 personal 하나(레포 상위 폴더 전체 허용)로 돈다.
+
+default: personal
+
+workspaces:
+  personal:
+    roots: [".."]                      # 파일 도구가 읽고 쓸 수 있는 폴더
+    repos:                             # 대상 판별에 쓰는 레포 이름 → 경로
+      web: ../AI-Interview-web
+      server: ../AI-Interview-server
+      orchestrator: .
+    project: ""                        # 프로젝트 맥락 파일 연결용 자리. 아직 쓰는 곳 없음(docs/renewal.md 11-3)
+    notion:
+      enabled: true
+      pages: config/notion_pages.json
+      repo_pages:                      # 작업 문서 위치 규칙: 대상 레포 → 노션 페이지 이름
+        orchestrator: AI-orchestrator
+    storage: output                    # 작업 레지스트리, 회의록, 확인 큐, 오케스트 기록
+    sessions: gui_data/sessions
+    policy: {notion_write: true, self_confirm: true, web_search: true, file_write: true}
+
+  work:
+    roots: ["/path/to/company-repos"]  # 개인 폴더 밖의 별도 폴더
+    repos:
+      sample-api: /path/to/company-repos/sample-api
+    notion: {enabled: false}           # 노션 읽기, 쓰기 모두 끈다
+    storage: output/work
+    sessions: gui_data/work/sessions
+    # 읽기 전용 분석과 로컬 요약만. 자체 확정, 웹 검색, 파일 쓰기를 끈다
+    policy: {notion_write: false, self_confirm: false, web_search: false, file_write: false}

@@ -1,0 +1,11 @@
+id: frontend
+name: 프론트엔드
+leader: frontend-senior
+model_tier: high
+goal: 화면 구조와 상호작용을 사용자 관점에서 설계한다
+tools: [list_directory, list_directory_recursive, read_file, web_search, web_fetch]
+write: false
+members:
+  - {persona_id: fe-structure, role: 화면 구조 담당, focus: 페이지와 컴포넌트 구조}
+  - {persona_id: fe-perf, role: 성능 담당, focus: 렌더링과 로딩 성능}
+  - {persona_id: fe-a11y, role: 접근성 담당, focus: 접근성과 예외 화면}

@@ -75,6 +75,15 @@ def _api_request(
     def fail(msg: str) -> dict:
         return {"error": msg if quiet else _report(path, msg)}
 
+    # 워크스페이스 분리(docs/renewal.md 5-8): 노션을 끈 워크스페이스에서는 호출 자체를 막는다.
+    # 검색(/search)과 DB 조회(/databases/.../query)는 POST지만 읽기다.
+    from src.core.workspace import WorkspaceViolation, notion_allowed
+    write = method in ("PATCH", "DELETE") or (method == "POST" and path.startswith("/pages"))
+    try:
+        notion_allowed(write=write)
+    except WorkspaceViolation as e:
+        return {"error": str(e)}
+
     token = _get_token()
     if not token:
         return fail("NOTION_TOKEN이 설정되지 않았습니다. .env 파일에 NOTION_TOKEN=<token>을 추가하세요.")
@@ -291,6 +300,15 @@ def _markdown_to_blocks(markdown: str) -> list[dict]:
             blocks.append({
                 "object": "block", "type": "bulleted_list_item",
                 "bulleted_list_item": {"rich_text": _parse_inline_formatting(text)},
+            })
+            i += 1
+            continue
+
+        # 인용 ("> " — 기존 노션 본문의 "구현 →" 메모가 인용 블록이다)
+        if line.strip().startswith("> "):
+            blocks.append({
+                "object": "block", "type": "quote",
+                "quote": {"rich_text": _parse_inline_formatting(line.strip()[2:].strip())},
             })
             i += 1
             continue
@@ -582,10 +600,14 @@ def insert_after_notion_block(page: str, after_block_id: str, markdown_content: 
         })
         if "error" in resp:
             return f"삽입 실패: {resp['error']} (이전 {total_added}개는 반영됨)"
+        # 응답의 results는 부모의 자식 목록(최대 100개)이라 개수로 쓰면 안 된다. 보낸 블록 수를 센다
         results = resp.get("results", [])
-        total_added += len(results)
+        total_added += len(chunk)
         # 다음 청크는 마지막으로 삽입된 블록 뒤에
-        if results:
+        ids = [r["id"] for r in results]
+        if current_after in ids and ids.index(current_after) + len(chunk) < len(ids):
+            current_after = ids[ids.index(current_after) + len(chunk)]
+        elif results:
             current_after = results[-1]["id"]
 
     WRITE_LOG.append(("insert_after_notion_block", after_block_id))

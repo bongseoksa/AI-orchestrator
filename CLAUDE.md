@@ -9,7 +9,8 @@
 - Phase별 워크플로우 정의
 - 환경 설정/모델 선정 상세: `ONBOARDING.md` 참조
 - CrewAI + Ollama 기반 자율 에이전트 실행 환경
-- 에이전트 사무실 GUI(`src/gui/`, `python main.py gui`): Crew 실행, 지시 채팅(라운드 회의), 확인함
+- 에이전트 사무실 GUI(`src/gui/`, `python main.py gui`): Crew 실행, 지시 채팅(부서 배정, 라운드 회의), 내 할 일(사람 확인, 확인함)
+- 리뉴얼(`docs/renewal.md`, 2026-12-13): 워크스페이스 분리, 작업 레지스트리, 부서 구조, 오케스트 기록. 구현 현황은 그 문서 11장
 
 ## AI 모델 & 에이전트 프레임워크
 
@@ -17,7 +18,7 @@
 - **LLM**: Ollama 로컬 모델. 기본은 두 Tier 모두 Gemma 4 12B(`gemma4:12b`). 26B는 장비가 감당할 때 `ORCH_HIGH_PERF_MODEL=gemma4:26b`로 Tier 1에만 쓴다
 - **GUI**: FastAPI + uvicorn (`127.0.0.1:8765` 고정)
 - **Python**: 3.13 (.venv 가상환경)
-- **의존성**: `requirements.txt` (crewai, fastapi, uvicorn)
+- **의존성**: `requirements.txt` (crewai, fastapi, uvicorn, pyyaml, httpx. 뒤 둘은 crewai가 이미 설치하지만 `src/core`, `src/tools/web_tools.py`가 직접 쓰므로 명시)
 - **실행**: `source .venv/bin/activate && python main.py <command>`
 - **모든 모델 라이선스**: Apache 2.0 (상업적 사용 무제한, 로열티 없음)
 
@@ -51,25 +52,38 @@
 ## 디렉토리 구조
 
 ```
-agents/               # 에이전트 YAML 정의 원본 (11개)
+agents/               # 에이전트 YAML 정의 원본 (11개, 부서 리더 페르소나)
+  departments/        # 부서 정의 (리더, 구성원, 역할 그룹, 도구, 결정 영역). docs/renewal.md 5-3
 config/
   notion_pages.json   # 노션 페이지 이름 ↔ ID 매핑 (유일한 원본)
+  workspaces.example.yaml  # 워크스페이스 설정 예시. 실제 설정 config/workspaces.yaml은 gitignored(회사 정보는 여기만)
 src/
+  core/               # 리뉴얼 핵심 (docs/renewal.md 5장). 모델 호출은 인자로 받는다
+    workspace.py      # 워크스페이스 설정과 분리 강제 (허용 경로, 노션, 저장 경로, 스레드별 현재 워크스페이스)
+    storage.py        # 파일 저장 규약 (원자적 쓰기, JSONL 덧붙임, 경로별 잠금)
+    tasks.py          # 작업 레지스트리와 작업 구분 (선택, 이어 하기, 새 작업, 묻기)
+    target.py         # 대상 판별 (태그 → 경로 → 레포 이름 → 노션 페이지 → 모델)
+    context.py        # 이전 맥락 요약(코드 작성), 작업 문서 위치
+    followup.py       # 오케스트 기록 (배정, 진행, 종료, 스냅숏, 브리핑, 추적 항목)
+    human.py          # 사람 확인 항목 큐, 자체 확정 내역, 뒤집기
+    departments.py    # 부서 로드, 리더 자기 배정, 회의 필요 판단, 부서 안 토의, 비판적 페르소나
+    decisions.py      # 쟁점 분류, 결정안, 결정 컨펌, 기록 대조
   config/
     llm.py            # Ollama LLM 설정 (로컬 전용 가드, 2-Tier 슬롯: 기본 둘 다 12B, ORCH_HIGH_PERF_MODEL로 Tier 1 변경)
     crew_logger.py    # Crew 실행 로거 (BaseEventListener 기반, logs/)
   tools/
     file_tools.py     # 파일 조작 도구 (크로스 레포 읽기/쓰기, 경로 안전성 검증). 상대경로는 이 레포 루트, 없으면 레포 상위 폴더 기준
-    notion_tools.py   # Notion REST API 도구 (읽기/쓰기/검색/수정/삭제/삽입)
+    notion_tools.py   # Notion REST API 도구 (읽기/쓰기/검색/수정/삭제/삽입). 노션을 끈 워크스페이스에서는 거절
+    web_tools.py      # 웹 검색, 페이지 읽기 (URL과 날짜를 붙임, 워크스페이스 정책으로 끔)
   gui/
     events.py         # OfficeEvent — 이벤트 단일 포맷
     bus.py            # WebSocket fan-out
     listener.py       # CrewAI 이벤트 캡처 (콘솔 + JSONL(gui_data/sessions/) + WS)
-    runner.py         # 순차 실행 큐 (ThreadPoolExecutor(1), 거절 없음)
-    dispatch.py       # 지시 채팅 — 라우터 + 라운드 회의(최대 3라운드) + 디자인 회의 패널 + 노션 문서 작업 + doc_name/trim
+    runner.py         # 순차 실행 큐 (방 하나, ThreadPoolExecutor(1), 대기열, 거절 없음)
+    dispatch.py       # 지시 채팅 — 대상 판별 → 작업 구분 → 라우터/리더 자기 배정 → 부서 안 토의 → 라운드 회의(최대 5라운드, 20분) → 결정 컨펌 + 디자인 회의 패널 + 노션 문서 작업
     notion_context.py # 노션 사전 검토 — 회의, 단독 작업 시작 전에 관련 노션 자료의 주제, 위치, 내용을 읽어 프롬프트 맥락과 회의록에 넣는다(읽기 전용, Projects 아래만, 세션 안 같은 주제는 재사용)
     notion_docs.py    # 노션 문서 작업 — 코드가 레포 사실 시트와 노션 `AI-orchestrator` 본문을 모으고, 서기에이전트(로컬 모델)가 H2 섹션별로 편집안을 쓴다
-    review.py         # 확인함 — 파일 기반 승인 큐 (output/_review/). 승인하면 회의록을 노션 `에이전트 회의록` 하위 페이지로, 결정사항을 `의사결정 기록` 끝에 쓴다(`#로컬` 회의는 제외)
+    review.py         # 확인함 — 파일 기반 승인 큐 (워크스페이스 저장 경로/_review/). 승인하면 회의록을 노션 `에이전트 회의록` 하위 페이지로, 결정사항을 `의사결정 기록` 끝에 쓴다(`#로컬` 회의는 제외)
     progress.py       # 진행 판정 — 상단 '진행중' 표시의 근거. Ollama 응답 조각, 도구 실행이 있을 때만 진행중 (`/api/status`의 progress)
     health.py         # 환경 점검 — Ollama, 노션 연동 페이지 접근. 문제는 GUI 채팅에 `health.warning`으로 띄운다 (`/api/health`)
     server.py         # FastAPI (REST + WS + 정적), start_server() 127.0.0.1:8765
@@ -88,8 +102,8 @@ src/
     codegen/          # 코드 생성 — 설계 문서 기반 타 레포 코드 생성
     notion_edit/      # AI 노션 편집 — 키워드 검색 + AI 검증으로 블록 단위 편집안을 쓰고 노션 API로 반영 (--dry-run은 편집안만)
     (각 Crew: config/agents.yaml + config/tasks.yaml + crew.py)
-scripts/              # setup.sh(로컬 환경 준비), 마일스톤 설계 스크립트(design_*.py 등), 동기화, 번역 유틸리티
-tests/                # test_dispatch.py(GUI 디스패처), test_llm.py(로컬 전용 LLM), test_progress.py(진행 판정) 자가검증 (pytest 없음, 직접 실행)
+scripts/              # setup.sh(로컬 환경 준비), 마일스톤 설계 스크립트(design_*.py 등), 리뉴얼 측정(measure_baseline.py, measure_renewal.py), 동기화, 번역 유틸리티
+tests/                # test_dispatch.py(GUI 디스패처), test_renewal.py(리뉴얼), test_llm.py(로컬 전용 LLM), test_progress.py(진행 판정) 자가검증 (pytest 없음, 직접 실행)
 docs/                 # 설계 문서 (gui/: GUI 설계 01~08, meeting-notes/)
 .claude/agents/       # 이 레포에서 사용하는 Claude Code 서브에이전트
 .claude/settings.json # Claude Code 프로젝트 설정 (Stop 훅: 레포 변경 시 노션 반영 점검)
@@ -118,6 +132,7 @@ python main.py gui           # http://127.0.0.1:8765 (브라우저 자동 열림
 
 # === 테스트 (LLM, 노션 호출 없음) ===
 python tests/test_dispatch.py
+python tests/test_renewal.py
 python tests/test_llm.py
 python tests/test_progress.py
 
@@ -136,6 +151,7 @@ python main.py review        # 외부인사 리뷰 (Devil's Advocate)
 python main.py codegen web "학습 페이지 컴포넌트 생성"     # web 레포에 코드 생성
 python main.py codegen server "API 엔드포인트 생성"        # server 레포에 코드 생성
 python main.py codegen orchestrator "스크립트 생성"        # orchestrator 레포에 코드 생성
+# 대상 레포는 워크스페이스 설정에서 읽는다. 기본 워크스페이스 밖 레포는 <워크스페이스>/<repo>, 파일 쓰기를 끈 워크스페이스는 거절
 
 # === 노션 직접 조작 (CLI, 노션 API) ===
 python main.py notion list                                # 페이지 목록
@@ -209,13 +225,17 @@ python scripts/translate_content.py --questions-only  # 질문만
 | `insert_after_notion_block` | notion_tools.py | 특정 블록 뒤에 삽입 |
 | `create_notion_child_page` | notion_tools.py | 부모 페이지 아래에 자식 페이지 생성 |
 | `query_notion_database` | notion_tools.py | 데이터베이스 쿼리 |
+| `web_search` | web_tools.py | 웹 검색 (결과마다 URL, 가져온 날짜. `work`에서는 꺼짐) |
+| `web_fetch` | web_tools.py | 웹 페이지 본문 읽기 (6000자, URL과 날짜) |
+
+GUI 지시 채팅에서 에이전트가 받는 도구는 부서 정의의 `tools`와 워크스페이스 정책으로 정한다(`src/gui/dispatch.py`의 `agent_tools`). 웹 도구를 받는 실행에는 쓰기 도구를 주지 않는다. 쓰기 도구(`write_file`, 노션 쓰기)는 실행 부서(`codegen-developer`, `notion-editor`)만 받고 @멘션으로만 부른다.
 
 ### Notion API 안전 마진
 
 - rich_text: 1860/2000자 (7% 여유)
 - blocks/request: 93/100개 (7% 여유)
 - 자동 청킹: 긴 텍스트는 1860자 단위로(코드 블록은 2000자 단위), 많은 블록은 93개 단위로 분할 전송. `src/tools/notion_tools.py` 기준이며 `scripts/sync_notion.py`는 나누지 않는다
-- `src/tools/notion_tools.py`의 마크다운 변환은 제목(h1~h3), 글머리 목록, 단락, 코드 블록만 만들고 인라인은 굵게(`**`)와 인라인 코드(백틱)만 바꾼다. 표 셀(`table_row`)과 페이지 제목을 고치는 도구는 없다
+- `src/tools/notion_tools.py`의 마크다운 변환은 제목(h1~h3), 글머리 목록, 인용(`> `), 단락, 코드 블록만 만들고 인라인은 굵게(`**`)와 인라인 코드(백틱)만 바꾼다. 표 셀(`table_row`)과 페이지 제목을 고치는 도구는 없다
 - 읽기 도구와 쓰기 도구의 사용 범위: 아래 "노션 작성 원칙"의 노션 편집 경로 참고
 
 ## 개발 역할 분담 (필수 원칙)
@@ -253,7 +273,7 @@ python scripts/translate_content.py --questions-only  # 질문만
 3. 작업을 모두 마친 뒤 구조와 모든 페이지가 의도대로 정리됐는지 예외 없이 검토한다. 편집한 페이지를 다시 읽어 편집안과 대조하고, 남은 찌꺼기 글자, 원치 않는 자동 링크, 금지된 링크가 없는지 본다.
 4. 편집안 형식: 페이지별로 번호 붙인 연산(`SUB` 글자 일부 교체, `CELL` 표 셀 교체, `REPLACE` 연속 블록 교체, `INSERT_AFTER` 삽입, `DELETE` 삭제, `TITLE` 제목 변경). 연산마다 근거(파일:줄, 커밋)를 붙인다. 끝에 (1) 바꾸지 않기로 한 항목과 이유 (2) 사용자 결정 필요 목록 (3) 노션 밖(레포 문서 등) 메모를 둔다.
 
-- 서기에이전트는 노션 문서 편집이 반드시 거치는 관문이다(필수). 1번의 관점 중 하나로 반드시 넣고, 문서 감사와 편집안 초안으로 사실 감사와 문서 간 일관성 점검을 맡는다. 서기에이전트를 거치지 않은 편집안은 노션에 반영하지 않는다. 예외: 에이전트 작업 기록(회의록, 결정사항)은 GUI 확인함의 사람 승인이 관문이다.
+- 서기에이전트는 노션 문서 편집이 반드시 거치는 관문이다(필수). 1번의 관점 중 하나로 반드시 넣고, 문서 감사와 편집안 초안으로 사실 감사와 문서 간 일관성 점검을 맡는다. 서기에이전트를 거치지 않은 편집안은 노션에 반영하지 않는다. 예외: 에이전트 작업 기록(회의록, 결정사항)은 GUI 확인함의 사람 승인이 관문이다. 오케스트 기록은 코드(`src/core/followup.py`)가 출처 붙은 사실 줄만 `오케스트 현황` 끝에 덧붙이고, 그 페이지를 사람이 만들어 `config/notion_pages.json`에 등록했을 때만 쓴다(`docs/renewal.md` 5-6).
   - 실행: `DocumentationCrew`(`python main.py docs`, 산출물 `output/notion-update-draft.md`). 이 장비에서 Crew를 돌릴 수 없으면(Ollama 미설치 등) 같은 페르소나의 Claude Code 서브에이전트 `doc-secretary`(`.claude/agents/doc-secretary.md`)로 대신하고, 어느 쪽을 썼는지 답변에 남긴다.
 - `python main.py notion-edit`는 페이지 1개에 대한 편집안을 쓰고 노션에 반영한다(`output/notion-edit-result.md`). `--dry-run`이면 편집안만 쓰며, 이때는 1번의 관점 중 하나로 쓸 수 있다.
 
@@ -308,10 +328,11 @@ python scripts/translate_content.py --questions-only  # 질문만
   - 문서 감사와 편집안: `DocumentationCrew`(`python main.py docs`)와 GUI `@docs`(`src/gui/notion_docs.py`)는 서기에이전트가 편집안만 만든다. 반영은 노션 편집 에이전트가 한다
   - 블록 삭제(`delete_notion_block`, `python main.py notion delete`)는 에이전트에게 연결하지 않는다. 사람이 CLI로 한다
   - 그 밖의 쓰기 경로(`python main.py notion write`, `notion update`, `notion insert`, `artifacts`, `meetings`, `scripts/sync_notion.py`, `scripts/sync_artifacts.py`, `scripts/sync_meeting_notes.py`)도 쓸 수 있다
+- 워크스페이스: 노션을 끈 워크스페이스(예: 회사 업무)에서는 노션 도구가 읽기, 쓰기 모두 거절하고, 확인함 승인과 오케스트 기록도 노션에 쓰지 않는다(`src/core/workspace.py`, `src/tools/notion_tools.py`).
 - 로컬 전용 회의: 지시에 `#로컬`(`#local`)이 있거나 "노션에 올리지 않는다" 같은 문구가 있으면 그 회의 결과는 승인해도 노션에 쓰지 않는다(`src/gui/dispatch.py`의 `is_local_only`). 회사 자료를 다룬 회의는 이 표시를 붙인다(아래 "보안과 분리").
 - 노션 연동이 페이지를 읽지 못하면(404, 페이지가 연동에 연결되지 않음) GUI 채팅에 `점검 경고`, `노션 접근 오류`로 뜬다(`src/gui/health.py`, `src/tools/notion_tools.py`의 `ERROR_HOOKS`). 연결은 사용자가 정하고, 노션에서 페이지 ••• → 더 보기 → 연결에서 연동을 추가한다.
 - API 읽기 도구는 글자만 돌려주어 링크가 보이지 않는다(`src/tools/notion_tools.py`). 작업 절차 3번의 링크 확인과 표 열 너비 맞추기(공개 API로는 열 너비를 바꿀 수 없다)는 브라우저 UI에서 한다.
-- 마크다운 변환은 제목, 글머리 목록, 단락, 코드 블록과 인라인 굵게, 인라인 코드만 만든다(위 "Notion API 안전 마진"). 표 셀(`CELL`)과 페이지 제목(`TITLE`)을 고치는 도구는 없어 그 연산은 브라우저 UI에서 한다.
+- 마크다운 변환은 제목, 글머리 목록, 인용, 단락, 코드 블록과 인라인 굵게, 인라인 코드만 만든다(위 "Notion API 안전 마진"). 표 셀(`CELL`)과 페이지 제목(`TITLE`)을 고치는 도구는 없어 그 연산은 브라우저 UI에서 한다.
 
 ### 금지 사항
 

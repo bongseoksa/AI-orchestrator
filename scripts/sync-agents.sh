@@ -39,3 +39,9 @@ echo ""
 
 echo "=== YAML 원본 (orchestrator/agents/) ==="
 ls -1 "$BASE_DIR/agents/"*.yaml 2>/dev/null | while read f; do echo "  - $(basename "$f")"; done
+
+echo ""
+echo "=== 부서 정의 (orchestrator/agents/departments/) ==="
+ls -1 "$BASE_DIR/agents/departments"/*.yaml 2>/dev/null | while read f; do
+  echo "  - $(basename "$f" .yaml): 리더 $(grep -m1 '^leader:' "$f" | awk '{print $2}')"
+done

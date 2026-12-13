@@ -1,0 +1,13 @@
+# 문서(서기) 부서 — CLAUDE.md "노션 작성 원칙"의 필수 관문. 회의 정리와 위임 보고서를 쓴다
+id: documentation
+name: 문서
+leader: doc-secretary
+role_in_meeting: secretary       # 부서 배정 대상이 아니라 회의의 서기로 자동 참석한다
+model_tier: high
+goal: 사실 감사, 문서 운영, 회의 기록
+tools: [list_directory, list_directory_recursive, read_file]
+write: false
+members:
+  - {persona_id: doc-fact, role: 사실 감사 담당, focus: 코드와 문서의 사실 대조}
+  - {persona_id: doc-ops, role: 문서 운영 담당, focus: 문서 위치와 중복}
+  - {persona_id: doc-minutes, role: 회의 기록 담당, focus: 결정, 미결, 액션아이템 정리}

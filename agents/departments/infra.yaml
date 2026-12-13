@@ -1,0 +1,11 @@
+id: infra
+name: 인프라
+leader: infra-expert
+model_tier: high
+goal: 배포, 보안, 비용을 책임진다
+tools: [list_directory, list_directory_recursive, read_file, web_search, web_fetch]
+write: false
+members:
+  - {persona_id: infra-deploy, role: 배포 담당, focus: CI/CD와 배포 절차}
+  - {persona_id: infra-security, role: 보안 담당, focus: 비밀값, 권한, 노출 경로}
+  - {persona_id: infra-cost, role: 비용 담당, focus: 무료 한도와 운영 비용}

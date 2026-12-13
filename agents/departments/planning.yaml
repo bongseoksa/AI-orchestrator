@@ -1,0 +1,26 @@
+# 기획(PM) 부서 — docs/renewal.md 5-3. 비개발 쟁점의 결정안을 낸다(5-5)
+id: planning
+name: 기획
+leader: product-manager          # 리더 페르소나 원본: agents/product-manager.yaml
+decision_domain: 비개발
+model_tier: high
+goal: 문제 정의, 범위, 일정, 시장성을 한 입장으로 정리해 비개발 결정안을 낸다
+tools: [list_directory, list_directory_recursive, read_file, web_search, web_fetch]
+write: false
+groups:                          # 역할 그룹: 그룹 안 토의 → 그룹 입장 → 부서 리더 정리
+  - id: product
+    leader: product-manager
+    members:
+      - {persona_id: pm-problem, role: 문제 정의 담당, focus: 사용자가 겪는 문제와 그 근거}
+      - {persona_id: pm-value, role: 사용자 가치 담당, focus: 기능이 사용자에게 주는 가치와 측정 방법}
+      - {persona_id: pm-scope, role: 범위 담당, focus: MVP 범위와 뺄 것}
+  - id: project
+    leader: project-manager
+    members:
+      - {persona_id: pjm-spec, role: 스펙 담당, focus: 기능 스펙과 완료 기준}
+      - {persona_id: pjm-schedule, role: 일정 담당, focus: 일정, 의존 관계, 순서}
+  - id: strategy
+    leader: strategy-manager
+    members:
+      - {persona_id: st-market, role: 시장 담당, focus: 시장 근거와 출처}
+      - {persona_id: st-compete, role: 경쟁 담당, focus: 경쟁 제품과 차별화}

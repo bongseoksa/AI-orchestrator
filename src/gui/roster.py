@@ -55,4 +55,24 @@ def load_roster() -> list[dict[str, Any]]:
             data["_source"] = str(path.name)
             roster.append(data)
     roster.extend(_INLINE_AGENTS)
+    _attach_departments(roster)
     return roster
+
+
+def _attach_departments(roster: list[dict[str, Any]]) -> None:
+    """부서 정의(`agents/departments/`)를 리더 항목에 붙인다. 부서 형식이 깨져도 로스터는 돈다."""
+    try:
+        from src.core.departments import load
+        depts = load()
+    except Exception as e:
+        print(f"  [roster] 부서 정의 읽기 실패: {e}", file=sys.stderr)
+        return
+    by_leader = {d.leader: d for d in depts.values() if d.leader}
+    for r in roster:
+        d = by_leader.get(r.get("agent_id"))
+        if d:
+            r["department"] = {"id": d.id, "name": d.name, "members": [
+                {"persona_id": m.persona_id, "role": m.role, "focus": m.focus, "group": m.group}
+                for m in d.all_members()]}
+        elif r.get("agent_id") in {a for d in depts.values() for a in d.mention_only}:
+            r["department"] = {"id": "execution", "name": "실행", "members": []}

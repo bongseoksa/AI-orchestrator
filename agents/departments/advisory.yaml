@@ -1,0 +1,11 @@
+id: advisory
+name: 외부 자문
+leader: external-advisor
+model_tier: high
+goal: 외부인 관점에서 사용자, 시장, 기술의 위험을 짚는다
+tools: [list_directory, list_directory_recursive, read_file, web_search, web_fetch]
+write: false
+members:
+  - {persona_id: adv-user, role: 사용자 관점 자문, focus: 실제 사용자가 겪을 불편}
+  - {persona_id: adv-market, role: 시장 관점 자문, focus: 시장에서의 설득력}
+  - {persona_id: adv-tech, role: 기술 관점 자문, focus: 기술 선택의 장기 위험}

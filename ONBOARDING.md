@@ -112,9 +112,9 @@ python tests/test_llm.py
 
 | 변수 | 기본값 | 설명 |
 |------|--------|------|
-| `MEETING_MAX_ROUNDS` | `3` | 회의 라운드 상한 (1~3) |
+| `MEETING_MAX_ROUNDS` | `5` | 회의 라운드 상한 (1~5, `docs/renewal.md` 5-4) |
 | `MEETING_PARALLEL` | `1` | 한 라운드 안의 동시 발언 수. `OLLAMA_NUM_PARALLEL`에 맞춰 올린다 |
-| `MEETING_TIME_LIMIT_SEC` | `2700` | 넘으면 다음 라운드를 열지 않고 최종 정리 |
+| `MEETING_TIME_LIMIT_SEC` | `1200` | 20분 고정 상한, 줄이기만 된다. 정리 시간 3분을 먼저 떼어 두고, 남은 시간이 한 라운드에 모자라면 다음 라운드를 열지 않고 정리한다 |
 | `ORCH_HIGH_PERF_MODEL` | `gemma4:12b` | Tier 1 모델 (`src/config/llm.py`) |
 | `ORCH_MAX_TOKENS` | `4096` | LLM 호출 1건의 출력 토큰 상한 |
 | `ORCH_LLM_TIMEOUT_SEC` | `600` | LLM 호출 1건의 타임아웃 |

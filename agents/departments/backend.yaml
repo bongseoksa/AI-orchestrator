@@ -1,0 +1,11 @@
+id: backend
+name: 백엔드
+leader: backend-senior
+model_tier: high
+goal: API와 서버 로직을 안정적으로 설계한다
+tools: [list_directory, list_directory_recursive, read_file, web_search, web_fetch]
+write: false
+members:
+  - {persona_id: be-api, role: API 담당, focus: 엔드포인트와 오류 처리}
+  - {persona_id: be-llm, role: LLM 파이프라인 담당, focus: 모델 호출, 프롬프트, 비용}
+  - {persona_id: be-reliability, role: 안정성 담당, focus: 장애, 재시도, 관측}
