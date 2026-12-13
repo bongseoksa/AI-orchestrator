@@ -379,7 +379,8 @@ def t_codegen_can_write():
     assert "write_file" in tools, f"코드젠은 쓰기 권한이 있어야 한다: {tools}"
     desc = crew.tasks[0].description
     assert "write_file을 호출하라" in desc, "의견 태스크가 아니라 실행 태스크를 받아야 한다"
-    assert "AI-Interview-server" in desc, "대상 레포 경로를 알려줘야 한다"
+    from src.core.workspace import current
+    assert all(str(p) in desc for p in current().repos.values()), "대상 레포 경로(워크스페이스 설정)를 알려줘야 한다"
 
 
 def t_instruction_reaches_task():

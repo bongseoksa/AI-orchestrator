@@ -283,7 +283,8 @@ def assign_departments(ws: Any, text: str, target: str | None, task: dict[str, A
     cat = _catalog()
     roles = {i: cat[i].get("role", i) for i in cat}
     only = sorted({d.id for d in depts.values() if d.leader in (candidates or [])}) or None
-    answers = DP.leader_answers(depts, roles, text, target, "", lambda d: dept_llm(d), parallel=PARALLEL,
+    from src.core import project as PJ
+    answers = DP.leader_answers(depts, roles, text, target, PJ.brief(ws), lambda d: dept_llm(d), parallel=PARALLEL,
                                 stats=stats, only=only)
     chosen = DP.chosen(answers)
     why = DP.needs_pm(answers)
@@ -318,8 +319,8 @@ def leaders_of(depts: dict[str, Any], dept_ids: list[str]) -> list[str]:
 # 기본은 읽기 전용 — 회의는 논의지 실행이 아니다.
 _DISCUSS_TOOLS = [list_directory, list_directory_recursive, read_file]
 
-# 쓰기 권한은 명시적으로 준 에이전트만. file_tools의 PROJECT_BASE가 AI-Interview/라
-# 크로스 레포(web/server) 쓰기가 열린다 — CLI CodegenCrew와 동일한 권한이다.
+# 쓰기 권한은 명시적으로 준 에이전트만. 쓸 수 있는 경로는 워크스페이스 설정의 roots다
+# (`config/workspaces.yaml`) — CLI CodegenCrew와 동일한 권한이다.
 WRITER_IDS = {"codegen-developer"}
 # 실행 부서(쓰기 권한). 라우터나 리더 자기 배정이 고르지 않고 @멘션으로만 부른다(docs/renewal.md 5-1)
 MENTION_ONLY = WRITER_IDS | {"notion-editor"}
@@ -370,10 +371,13 @@ def _make_agent(spec: dict[str, Any], discuss_only: bool = False) -> Agent:
     )
 
 
-REPO_HINT = (
-    "레포 경로 — web: ../AI-Interview-web, server: ../AI-Interview-server, "
-    "orchestrator: (현재 레포). 경로는 AI-Interview/ 기준 상대경로로 쓴다."
-)
+def repo_hint() -> str:
+    """현재 워크스페이스 설정의 대상 레포(키 → 절대 경로). 파일 도구에는 절대 경로를 쓰게 한다."""
+    from src.core.workspace import current
+    repos = current().repos
+    if not repos:
+        return "대상 레포 설정이 없다. 파일 경로는 절대 경로로 쓴다."
+    return "레포 경로 — " + ", ".join(f"{k}: {p}" for k, p in repos.items()) + ". 파일 경로는 절대 경로로 쓴다."
 
 
 def _task_for(aid: str, agent: Agent, agenda: str, instruction: str, ctx: str, first: bool = True,
@@ -388,7 +392,7 @@ def _task_for(aid: str, agent: Agent, agenda: str, instruction: str, ctx: str, f
         return Task(
             description=(
                 f"[작업] {agenda}\n{detail}{ctx}\n"
-                f"{REPO_HINT}\n"
+                f"{repo_hint()}\n"
                 f"1) list_directory/read_file로 대상 레포의 기존 구조와 컨벤션을 먼저 파악하라.\n"
                 f"2) 기존 코드 스타일에 맞춰 write_file로 파일을 실제로 생성/수정하라.\n"
                 f"의견만 내지 말고 반드시 write_file을 호출하라. "
@@ -1312,7 +1316,8 @@ def _execute(ws: Any, task_id: str, run_id: str, agent_ids: list[str], agenda: s
             _hist_append(ws, f"결과({agenda}): 노션 편집안 작성")
             return result
         rv = notion_prereview(agenda, instruction)
-        ctx = "\n\n".join(x for x in (resume, brief, rv.context() if rv else "") if x)
+        from src.core import project as PJ
+        ctx = "\n\n".join(x for x in (PJ.context(ws), resume, brief, rv.context() if rv else "") if x)
         if decision.get("agenda_items"):
             ctx += "\n\n[함께 정할 것 — 리더 자기 배정에서 나온 안건]\n" + "\n".join(
                 f"- {x}" for x in decision["agenda_items"])
