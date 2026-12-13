@@ -2,28 +2,33 @@
 // 좌표는 층 전체를 100×100으로 본 비율이고, 도면(SVG)·자리·이동 경로가 전부 여기서 나온다.
 // 두 벌로 두면 반드시 어긋난다.
 //
-//   ┌──────────┐ ┌──────────┐
-//   │ 작업실    │ │ 회의실    │     문: 작업실 우하단 / 회의실 좌하단 / 라운지 좌상단
-//   └──────╯ ──┘ └─╰ ───────┘
+// 방은 한 번에 하나만 열린다(docs/renewal.md 5-7). 회의면 회의실, 단독 작업이면 작업실이 같은 자리에 열리고,
+// 실행이 없으면 빈 자리만 점선으로 남는다. 그래서 작업실과 회의실은 좌표를 함께 쓴다.
+//
+//   ┌────────────────────────┐
+//   │ 열린 방 (회의실/작업실)  │     문: 열린 방 하단 가운데 / 라운지 좌상단
+//   └──────────╯ ────────────┘
 //   ━━━━━━━━━━━━━━━━━━━━━━━━━      ← 복도 (LANE_Y)
 //   ┌─╮ ─────────────────────┐
 //   │ 라운지                  │
 //   └────────────────────────┘
 
 export const LANE_Y = 59;
+const ROOM = { x: 3, y: 4, w: 94, h: 48, door: { x: 50, y: 52 }, inside: 47, padY: 14 };
 export const ZONES = {
-  work:    { x: 3,  y: 4,  w: 44, h: 48, label: '작업실', door: { x: 41, y: 52 }, inside: 47, padY: 14 },
-  meeting: { x: 53, y: 4,  w: 44, h: 48, label: '회의실', door: { x: 59, y: 52 }, inside: 47, padY: 14 },
+  work:    { ...ROOM, label: '작업실' },
+  meeting: { ...ROOM, label: '회의실' },
   lounge:  { x: 3,  y: 66, w: 94, h: 30, label: '라운지', door: { x: 9,  y: 66 }, inside: 71, padY: 13 },
 };
+const isRoom = (zone) => zone === 'work' || zone === 'meeting';
 const CORRIDORS = [
   { x: 3,  y: 52, w: 94, h: 14 },
-  { x: 47, y: 4,  w: 6,  h: 48 },
 ];
 const DOOR_W = 6;          // 문 폭 (x 단위)
 const ASPECT = 8 / 5;      // #floorplan의 가로:세로 — x 1단위가 y 1.6단위와 같은 픽셀 길이다
 const SEAT = { padX: 5, colStep: 7.8, rowStep: 12 };
-const seatsTaken = { work: new Set(), meeting: new Set(), lounge: new Set() };
+const roomSeats = new Set();   // 작업실과 회의실은 같은 방이라 자리도 같이 쓴다
+const seatsTaken = { work: roomSeats, meeting: roomSeats, lounge: new Set() };
 
 const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -41,24 +46,39 @@ export function renderFloorplan(root) {
   // 복도 중앙선 — 사람이 지나는 길을 일점쇄선으로 표시한다 (도면 관례)
   parts.push(`<line class="lane" x1="4" y1="${LANE_Y}" x2="96" y2="${LANE_Y}"/>`);
 
-  for (const [key, z] of Object.entries(ZONES)) {
-    parts.push(`<rect class="room-fill" id="fill-${key}" x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}"/>`);
-    parts.push(`<path class="wall" d="${wallPath(z)}"/>`);
-    parts.push(doorSymbol(key, z));
-  }
+  // 열린 방 하나 — 작업실/회의실은 같은 자리를 쓰고, 어느 쪽인지는 #floorplan[data-room]과 이름표로 바꾼다
+  parts.push(`<g id="room-open"><rect class="room-fill" id="fill-room" x="${ROOM.x}" y="${ROOM.y}" width="${ROOM.w}" height="${ROOM.h}"/>`
+    + `<path class="wall" d="${wallPath(ROOM)}"/>${doorSymbol('room', ROOM)}</g>`);
+  const l = ZONES.lounge;
+  parts.push(`<rect class="room-fill" id="fill-lounge" x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}"/>`);
+  parts.push(`<path class="wall" d="${wallPath(l)}"/>`);
+  parts.push(doorSymbol('lounge', l));
   svg.innerHTML = parts.join('');
   root.prepend(svg);
+  root.dataset.room = 'none';
 
   // 방 이름은 HTML로 둔다 — SVG를 non-uniform으로 늘리면 글자가 찌그러진다.
-  for (const [key, z] of Object.entries(ZONES)) {
+  for (const [key, z, name] of [['room', ROOM, '열린 방 없음'], ['lounge', l, l.label]]) {
     const label = document.createElement('div');
     label.className = 'room-label';
     label.id = `label-${key}`;
     label.style.left = (z.x + 1.6) + '%';
     label.style.top = (z.y + 2.2) + '%';
-    label.innerHTML = `<span class="rl-name">${z.label}</span><span class="rl-count" id="count-${key}"></span>`;
+    label.innerHTML = `<span class="rl-name" id="name-${key}">${name}</span><span class="rl-info" id="info-${key}"></span><span class="rl-count" id="count-${key}"></span>`;
     root.appendChild(label);
   }
+}
+
+// 지금 열린 방 — 'meeting' | 'work' | null(실행 없음). info는 방에 붙는 안건 등 한 줄.
+export function setOpenRoom(root, kind, info = '') {
+  const k = isRoom(kind) ? kind : 'none';
+  if (root.dataset.room !== k) root.dataset.room = k;
+  const name = k === 'none' ? '열린 방 없음' : ZONES[k].label;
+  const nameEl = document.getElementById('name-room');
+  if (nameEl && nameEl.textContent !== name) nameEl.textContent = name;
+  const infoEl = document.getElementById('info-room');
+  const text = k === 'none' ? '' : info;
+  if (infoEl && infoEl.textContent !== text) { infoEl.textContent = text; infoEl.title = text; }
 }
 
 // 벽은 사각형 네 변에서 문 폭만큼을 비운 선이다.
@@ -87,15 +107,18 @@ function doorSymbol(key, z) {
 }
 
 export function pulseDoor(zone) {
-  const el = document.getElementById(`door-${zone}`);
+  const el = document.getElementById(`door-${isRoom(zone) ? 'room' : zone}`);
   if (!el) return;
   el.classList.add('open');
   setTimeout(() => el.classList.remove('open'), 700);
 }
 
 export function updateRoomCounts(agents) {
-  const n = { work: 0, meeting: 0, lounge: 0 };
-  for (const a of agents) if (n[a.zone] !== undefined) n[a.zone]++;
+  const n = { room: 0, lounge: 0 };
+  for (const a of agents) {
+    if (isRoom(a.zone)) n.room++;
+    else if (a.zone === 'lounge') n.lounge++;
+  }
   for (const k of Object.keys(n)) {
     const el = document.getElementById(`count-${k}`);
     if (el) el.textContent = n[k] ? `${n[k]}명` : '';
@@ -148,6 +171,13 @@ export function placeInZone(a, zone) {
 
 export function moveToZone(a, zone, { instant = false } = {}) {
   if (a.zone === zone && !instant) return;
+  // 작업이 회의로 바뀌는 경우 — 같은 방이므로 자리를 지킨 채 이름만 바꾼다
+  if (!instant && isRoom(a.zone) && isRoom(zone)) {
+    a.zone = zone;
+    if (a.placed) a.placed = zone;
+    if (a.seat) a.seat.zone = zone;
+    return;
+  }
   if (instant || reduceMotion()) { placeInZone(a, zone); return; }
   a.zone = zone;
   releaseSeat(a);

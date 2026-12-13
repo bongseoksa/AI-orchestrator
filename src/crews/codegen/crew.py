@@ -19,11 +19,19 @@ from src.tools.file_tools import (
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 
 # 대상 레포 경로 매핑
-REPO_PATHS = {
-    "web": PROJECT_ROOT.parent / "AI-Interview-web",
-    "server": PROJECT_ROOT.parent / "AI-Interview-server",
-    "orchestrator": PROJECT_ROOT,
-}
+def repo_paths() -> dict[str, Path]:
+    """대상 레포는 워크스페이스 설정(`config/workspaces.yaml`, 없으면 기본값)에서 읽는다(docs/renewal.md 5-8).
+    키는 기본 워크스페이스 레포는 `<repo>`, 그 밖은 `<워크스페이스>/<repo>`."""
+    from src.core.workspace import registry
+    reg = registry()
+    out: dict[str, Path] = {}
+    for w in reg.items.values():
+        for k, p in w.repos.items():
+            out[k if w.id == reg.default_id else f"{w.id}/{k}"] = p
+    return out
+
+
+REPO_PATHS = repo_paths()
 
 
 @CrewBase

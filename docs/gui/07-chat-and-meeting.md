@@ -79,12 +79,13 @@ GUI도 이 둘을 못 뚫는다. `POST /api/run/{crew}`는 crew 이름만 받고
 
 **보완 (2026-12-06)** — 라우터 앞뒤에 코드 규칙 두 개를 더했다(`src/gui/dispatch.py`).
 
-- **노션 문서 작업**: `@docs`, 또는 지시에 "노션/notion"과 갱신 낱말(최신화, 반영, 수정, 편집, 정리 등)이 함께 있으면 LLM 라우터를 건너뛰고 서기에이전트 편집안 경로(`src/gui/notion_docs.py`)로 간다. 코드가 레포 사실 시트(`output/notion-repo-facts.md`)와 노션 `AI-orchestrator` 본문을 모으고(LLM 없음), 서기에이전트가 H2 섹션 하나와 사실 시트만 보고 연산을 쓴다. 결과는 `output/notion-update-draft.md`이고 노션에 쓰지 않는다. 배경: `DocumentationCrew`를 그대로 돌리면 12b 모델이 큰 파일 여러 개를 읽다가 기준 날짜와 사실을 지어냈다(2026-12-06 실행). 다른 @멘션이 있으면 멘션을 따른다. 배경: 12b 라우터가 "노션 문서 최신화"를 아키텍트 1인 작업이나 `notion-editor`+`codegen-developer` 회의로 보내 서기 관문을 빠뜨렸다.
+- **노션 문서 작업**: `@docs`, 또는 지시에 "노션/notion"과 갱신 낱말(최신화, 반영, 수정, 편집, 정리 등)이 함께 있으면 LLM 라우터를 건너뛰고 서기에이전트 편집안 경로(`src/gui/notion_docs.py`)로 간다. 코드가 레포 사실 시트(`output/notion-repo-facts.md`)와 노션 `AI-orchestrator` 본문을 모으고(LLM 없음), 서기에이전트가 H2 섹션 하나와 사실 시트만 보고 연산을 쓴다. 결과는 `output/notion-update-draft.md`이고, 반영은 노션 편집 에이전트가 한다(`python main.py notion-edit`, `@notion-editor`). 배경: `DocumentationCrew`를 그대로 돌리면 12b 모델이 큰 파일 여러 개를 읽다가 기준 날짜와 사실을 지어냈다(2026-12-06 실행). 다른 @멘션이 있으면 멘션을 따른다. 배경: 12b 라우터가 "노션 문서 최신화"를 아키텍트 1인 작업이나 `notion-editor`+`codegen-developer` 회의로 보내 서기 관문을 빠뜨렸다.
 - **쓰기 권한 에이전트**: 라우터 판정에서 `WRITER_IDS`(`codegen-developer`)를 뺀다. 레포에 파일을 쓰는 에이전트는 `@멘션`으로만 부른다.
 - **환경 점검**: 서버 시작과 노션 문서 작업 전에 `src/gui/health.py`가 Ollama와 노션 연동의 페이지 접근을 확인하고, 문제를 채팅에 `health.warning`(점검 경고)으로 띄운다. 실행 중 노션 API 오류는 `notion.error`(노션 접근 오류)로 뜬다. 배경: 연동이 `AI-orchestrator` 페이지를 못 읽는 404가 로그에만 남아 사용자가 대응할 수 없었다.
-- **확인함 승인**: 노션에 쓰지 않는다. 대기 항목을 `output/_review/approved/`로 옮기고 초안은 남긴다(노션 작성 원칙: API 쓰기와 새 페이지 생성 금지).
+- **확인함 승인**(2026-12-06 변경): 대기 항목을 `output/_review/approved/`로 옮기고 초안은 남긴 뒤, 회의록은 노션 `에이전트 회의록` 아래 하위 페이지("날짜 안건")로, 결정사항은 `의사결정 기록` 끝에 쓴다. 노션 쓰기가 실패해도 승인은 유지되고 `POST /api/review/<run_id>/republish`로 다시 쓴다. 지시에 `#로컬`(`#local`)이나 "노션에 올리지 않는다"가 있던 회의는 쓰지 않는다(`is_local_only`).
 
 - **대화 맥락**: 최근 10턴을 프롬프트에 넣는다. CrewAI Memory / 벡터 DB 안 쓴다.
+- **노션 사전 검토**(2026-12-06): 회의와 단독 작업은 시작 전에 관련 노션 자료의 주제, 위치, 내용을 읽어 프롬프트 맥락으로 넣고 회의록 "참고한 노션 자료"에 남긴다(`src/gui/notion_context.py`). 읽기 전용이고, `AI-orchestrator`의 상위 페이지(Projects) 아래만 본다. 같은 주제는 GUI 세션 안에서 다시 찾지 않고, 재시작하면 다시 찾는다.
   "그거 다시 해줘"가 안 먹히기 시작하면 그때 올린다.
 - **오분류 방어**: 판정 결과를 먼저 메신저에 띄우고 실행한다.
   `[회의] M1 서비스 LLM 선정 — product-manager, fullstack-architect, infra-expert`
@@ -158,9 +159,9 @@ R3 쟁점 토론   쟁점이 남았을 때만, 그 쟁점 관련자만. 수용 /
 
 | 규칙 | 값 | 이유 |
 |------|----|------|
-| 라운드 상한 | 3 (`MEETING_MAX_ROUNDS`, 3을 넘길 수 없다) | 로컬 모델 발언이 길어 라운드마다 수 분이 든다 |
+| 라운드 상한 | 5 (`MEETING_MAX_ROUNDS`, 5를 넘길 수 없다. 2026-12-13 리뉴얼에서 3 → 5, `docs/renewal.md` 5-4) | 로컬 모델 발언이 길어 라운드마다 수 분이 든다 |
 | 동시 발언 수 | 1 (`MEETING_PARALLEL`) | 속도 설정일 뿐이다. 1이어도 R1은 서로 안 보고 낸 의견이다. `OLLAMA_NUM_PARALLEL`에 맞춰 올린다 |
-| 회의 시간 상한 | 45분 (`MEETING_TIME_LIMIT_SEC`) | 넘으면 다음 라운드를 열지 않고 최종 정리로 간다 |
+| 회의 시간 상한 | 20분 (`MEETING_TIME_LIMIT_SEC`, 줄이기만 된다. 2026-12-13 리뉴얼에서 45분 → 20분) | 정리 시간 3분을 먼저 떼어 두고, 남은 시간이 한 라운드에 모자라면 다음 라운드를 열지 않고 최종 정리로 간다. 발언 1건도 남은 시간 안에서 끊는다 |
 | 쟁점 추출 실패 | 쟁점 없음으로 본다 | JSON 파싱 실패나 예외로 회의가 끝없이 돌지 않게 한다 |
 | 발언 실패 | 그 발언만 비우고 이어 간다 | 한 라운드의 발언이 모두 실패하면 회의를 실패로 끝낸다 |
 | 발언 길이 지시 | R1 900자, R2 600자, R3 400자 | 다음 라운드 맥락이 Ollama 기본 컨텍스트를 넘지 않게 한다 |
@@ -181,7 +182,7 @@ R3 쟁점 토론   쟁점이 남았을 때만, 그 쟁점 관련자만. 수용 /
 |----------|------|
 | 전원 | `list_directory`, `list_directory_recursive`, `read_file` — 읽기 전용. 회의는 논의지 실행이 아니다 |
 | `codegen-developer` | \+ `write_file`. `file_tools`의 `PROJECT_BASE`가 `AI-Interview/`라 web/server 크로스 레포 쓰기가 열린다 (CLI `CodegenCrew`와 동일 권한). 태스크도 '의견'이 아니라 '실행'으로 분기한다 |
-| `notion-editor` | \+ `read_notion_page`, `search_notion_blocks`. **수정·삭제는 주지 않는다** — 채팅 오타 한 번에 지식베이스가 지워지면 안 된다. `main.py notion-edit` CLI 전용 |
+| `notion-editor` | \+ `read_notion_page`, `search_notion_blocks`, `append_to_notion_page`, `update_notion_block`, `insert_after_notion_block`, `create_notion_child_page`. **삭제는 주지 않는다** — 채팅 오타 한 번에 지식베이스가 지워지면 안 된다(삭제는 CLI `main.py notion delete`) |
 
 ## 6. 문서 명명 규칙 (파일 · 노션 페이지 공통)
 
@@ -214,8 +215,8 @@ output/_review/<run_id>.json          ← 큐 파일만 run_id 유지 (내부용
 ### 노션 배치
 
 ```
-회의록 (섹션)
-├── 에이전트 회의록                                    ← 기존, 그대로 사용
+AI-orchestrator > 에이전트 작업 기록
+├── 에이전트 회의록                                    ← 2026-12-06 새로 만듦(옛 페이지는 2026-12-05 재정비 때 빠짐)
 │   ├── 2026-08-07_M1-서비스-LLM-선정_회의록
 │   ├── 2026-08-07_M1-서비스-LLM-선정_결정사항
 │   ├── 2026-08-07_Phase5-M3-면접UI-범위_회의록
@@ -240,8 +241,9 @@ output/_review/<run_id>.json          ← 큐 파일만 run_id 유지 (내부용
   → WS: review.pending 이벤트
   → 메신저에 승인 카드
        [미리보기] [승인 (초안 보관)] [반려]
-  → 승인: json을 output/_review/approved/로 옮긴다 (md는 남긴다). 노션에는 쓰지 않는다
-          (2026-12-06 변경 전에는 create_notion_child_page ×2로 페이지를 만들었다)
+  → 승인: json을 output/_review/approved/로 옮긴다 (md는 남긴다). 그 뒤 노션에 쓴다:
+          회의록 → create_notion_child_page(`에이전트 회의록`), 결정사항 → append_to_notion_page(`의사결정 기록`)
+          local_only 항목은 쓰지 않는다
   → 반려: json 삭제 + md 삭제
 ```
 

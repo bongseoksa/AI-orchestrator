@@ -132,8 +132,11 @@ class GUIEventListener(BaseEventListener):
                 pass  # 리스너 예외가 Crew 실행을 멈추면 안 된다
 
     def _open_session(self, run_id: str) -> None:
-        SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
-        path = SESSIONS_DIR / f"{run_id}.jsonl"
+        # 세션 로그는 워크스페이스별 경로에 둔다(docs/renewal.md 5-8). 설정이 없으면 gui_data/sessions
+        from src.core.workspace import current
+        sessions = current().sessions
+        sessions.mkdir(parents=True, exist_ok=True)
+        path = sessions / f"{run_id}.jsonl"
         self._jsonl = open(path, "a", encoding="utf-8")
 
     def _close_session(self) -> None:

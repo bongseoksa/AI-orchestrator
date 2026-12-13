@@ -36,7 +36,7 @@ def check_notion() -> dict[str, Any]:
             r = nt._api_request("GET", f"/databases/{pid}", quiet=True)
         err = r.get("error")
         pages.append({"names": alias, "ok": not err,
-                      "error": None if not err else ("연동에 공유되지 않음(404)" if "404" in err else err[:200])})
+                      "error": None if not err else ("찾을 수 없음(404): 지워졌거나 옮겨졌거나 연동에 연결되지 않음" if "404" in err else err[:200])})
     return {"ok": all(p["ok"] for p in pages), "token": True, "pages": pages}
 
 
@@ -58,7 +58,8 @@ def problems(h: dict[str, Any]) -> list[str]:
     if shared:
         out.append(
             "노션 연동이 읽지 못하는 페이지: " + ", ".join(p["names"][0] for p in shared)
-            + ". 노션에서 그 페이지(또는 상위 페이지)의 ••• → 더 보기 → 연결에서 연동을 추가하세요."
+            + ". 페이지가 지워졌거나 옮겨졌으면 `config/notion_pages.json`의 ID를 지금 페이지로 고치세요."
+            " 페이지가 그대로 있으면 노션에서 그 페이지(또는 상위 페이지)의 ••• → 더 보기 → 연결에서 연동을 추가하세요."
             " 그 전까지 에이전트는 이 페이지 본문을 보지 못합니다."
         )
     for p in bad:

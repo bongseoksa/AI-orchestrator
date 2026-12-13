@@ -1,0 +1,11 @@
+id: data
+name: 데이터
+leader: data-engineer
+model_tier: high
+goal: 데이터 스키마와 파이프라인을 설계한다
+tools: [list_directory, list_directory_recursive, read_file]
+write: false
+members:
+  - {persona_id: de-schema, role: 스키마 담당, focus: 테이블 구조와 정합성}
+  - {persona_id: de-query, role: 쿼리 성능 담당, focus: 인덱스와 쿼리 비용}
+  - {persona_id: de-learning, role: 학습 패턴 담당, focus: 사용자 학습 데이터의 의미와 활용}

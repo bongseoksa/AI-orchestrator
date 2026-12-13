@@ -26,11 +26,12 @@ _INLINE_AGENTS = [
     {
         "agent_id": "notion-editor",
         "role": "노션 편집 에이전트 (Notion Editor)",
-        "goal": "노션 문서에서 필요한 내용을 찾아 정확한 위치와 원문을 짚어준다",
+        "goal": "노션 문서에서 필요한 내용을 찾아 정확한 위치와 원문을 짚고, 지시받은 편집을 노션에 직접 반영한다",
         "backstory": (
             "노션 워크스페이스 구조를 꿰고 있는 문서 관리자. 키워드로 블록을 찾아낸 뒤 "
             "전후 맥락까지 확인해 '어느 페이지의 어느 블록'인지 정확히 특정한다. "
-            "추측으로 위치를 단정하지 않고, 근거가 되는 원문을 항상 함께 제시한다."
+            "추측으로 위치를 단정하지 않고, 근거가 되는 원문을 항상 함께 제시한다. "
+            "고친 뒤에는 페이지를 다시 읽어 반영 결과를 확인한다."
         ),
         "crew": "NotionEditCrew",
     },
@@ -54,4 +55,24 @@ def load_roster() -> list[dict[str, Any]]:
             data["_source"] = str(path.name)
             roster.append(data)
     roster.extend(_INLINE_AGENTS)
+    _attach_departments(roster)
     return roster
+
+
+def _attach_departments(roster: list[dict[str, Any]]) -> None:
+    """부서 정의(`agents/departments/`)를 리더 항목에 붙인다. 부서 형식이 깨져도 로스터는 돈다."""
+    try:
+        from src.core.departments import load
+        depts = load()
+    except Exception as e:
+        print(f"  [roster] 부서 정의 읽기 실패: {e}", file=sys.stderr)
+        return
+    by_leader = {d.leader: d for d in depts.values() if d.leader}
+    for r in roster:
+        d = by_leader.get(r.get("agent_id"))
+        if d:
+            r["department"] = {"id": d.id, "name": d.name, "members": [
+                {"persona_id": m.persona_id, "role": m.role, "focus": m.focus, "group": m.group}
+                for m in d.all_members()]}
+        elif r.get("agent_id") in {a for d in depts.values() for a in d.mention_only}:
+            r["department"] = {"id": "execution", "name": "실행", "members": []}

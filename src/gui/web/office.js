@@ -1,11 +1,11 @@
-// 에이전트 사무실 — 실시간 상태 + 메신저 + 확인함.
+// 에이전트 사무실 — 실시간 상태 + 오른쪽 패널(내 할 일 / 사무실 대화).
 //
 // 흐름: WebSocket 줄 → inbox → (requestAnimationFrame마다 묶어서) apply(상태) + render(메시지)
 //       → 바뀐 것만 현황판·상단바에 반영.
 // 재접속: /api/events?since=<seq>로 놓친 줄을 받아 같은 apply로 다시 쌓는다. 새로고침도 같은 길.
 
 import {
-  renderFloorplan, moveToZone, placeInZone, updateRoomCounts, selfCheck, LANE_Y,
+  renderFloorplan, moveToZone, placeInZone, updateRoomCounts, selfCheck, setOpenRoom, LANE_Y,
 } from './floor.js';
 import { spriteFor, buildDecor, loadPixelFont } from './pixel.js';
 
@@ -35,10 +35,15 @@ const S = {
   progress: { state: 'idle', reason: '' },  // 서버 판정 (/api/status의 progress, src/gui/progress.py)
   reviews: new Map(),      // run_id → { run_id, agenda, docs, date }
   lastActive: null,        // 마지막으로 움직인 에이전트 — agent 없는 llm 이벤트의 귀속처
+  waiting: [],             // 대기열 [{ run_id, agenda }] (/api/status)
+  runModes: new Map(),     // run_id → 'meeting' | 'work' (router.decided의 [회의]/[작업])
+  runs: new Map(),         // run_id → 안건 — 사무실 대화의 방 고르기 목록
+  human: { pending: [], self: [] },   // /api/human — 사람 확인 항목, 자체 확정 내역
+  health: [],              // health.warning — 사람이 조치할 오류 { id, text, t }
 };
 const dirty = { board: new Set(), header: true, rooms: true };
 const sync = { seq: 0, epoch: null };
-const ui = { atBottom: true, unread: 0, trimmed: 0, filter: 'all', agentFilter: null };
+const ui = { atBottom: true, unread: 0, trimmed: 0, filter: 'all', agentFilter: null, tab: 'todo', runFilter: '' };
 
 // ── 도우미 ──
 function esc(s) {
@@ -175,9 +180,15 @@ function labelAgent(a) {
   a.el.setAttribute('aria-label', `${a.short}, ${STATUS_LABEL[a.status]}${doing}. 프로필 열기`);
 }
 
+// 회의인지 — 라우터가 [회의]로 배정했거나, 라운드가 돌았거나, 두 명 이상이 참석했으면 회의다
+function isMeeting() {
+  if (!S.run) return false;
+  return S.run.mode === 'meeting' || !!S.run.round || S.run.participants.size >= 2;
+}
+
 function zoneFor(a) {
   if (!S.run) return 'work';
-  return S.run.participants.size >= 2 ? 'meeting' : 'work';
+  return isMeeting() ? 'meeting' : 'work';
 }
 
 function setStatus(a, status, live) {
@@ -206,7 +217,7 @@ function joinRun(a, live) {
   if (!S.run || S.run.participants.has(a.role)) return;
   S.run.participants.add(a.role);
   // 두 번째 참석자가 들어오는 순간 '작업'이 '회의'가 된다 — 먼저 와 있던 사람도 회의실로 옮긴다
-  if (S.run.participants.size === 2) {
+  if (isMeeting()) {
     for (const r of S.run.participants) {
       const p = S.agents.get(r);
       if (p && p !== a && p.zone === 'work') moveToZone(p, 'meeting', { instant: !live });
@@ -227,12 +238,25 @@ function apply(ev, live) {
   const t = tsMs(ev);
   if (S.run) S.run.lastEventAt = live ? Date.now() : t;
   const a = ev.agent ? findAgent(ev.agent) : null;
+  if (ev.run_id) noteRun(ev.run_id, ev.type === 'crew.started' ? ev.crew : '');
 
   switch (ev.type) {
+    case 'router.decided': {
+      const m = /^\[(디자인 회의|회의|작업|노션 편집안)\]\s*([\s\S]*)$/.exec(ev.payload?.text || '');
+      if (m && ev.run_id) {
+        S.runModes.set(ev.run_id, m[1].includes('회의') ? 'meeting' : 'work');
+        noteRun(ev.run_id, m[2].split(' — ')[0]);
+      }
+      break;
+    }
     case 'crew.started':
-      S.run = { crew: ev.crew || '이름 없는 크루', startedAt: t, llmTokens: 0, lastEventAt: live ? Date.now() : t, participants: new Set() };
+      S.run = {
+        crew: ev.crew || '이름 없는 크루', startedAt: t, llmTokens: 0, lastEventAt: live ? Date.now() : t, participants: new Set(),
+        runId: ev.run_id || '', mode: S.runModes.get(ev.run_id) || '',
+      };
       S.lastRun = null;
       dirty.header = true;
+      dirty.rooms = true;
       break;
     case 'crew.completed':
     case 'crew.failed': {
@@ -251,6 +275,7 @@ function apply(ev, live) {
       S.run = null;
       resetAgents(live);
       dirty.header = true;
+      dirty.rooms = true;
       if (live) announce(ok ? `${S.lastRun.crew} 완료` : `${S.lastRun.crew} 실패`);
       break;
     }
@@ -318,13 +343,35 @@ function apply(ev, live) {
       if (live) flashError();
       break;
     case 'meeting.round':
-      if (S.run) { S.run.round = String(ev.payload?.text || '').split(' — ')[0]; dirty.header = true; }
+      if (S.run) {
+        const text = String(ev.payload?.text || '');
+        S.run.round = text.split(' — ')[0];
+        const left = /남은 시간 (\d+)분/.exec(text);
+        if (left) { S.run.left = Number(left[1]); S.run.leftAt = live ? Date.now() : t; }
+        dirty.header = true;
+        dirty.rooms = true;
+      }
       break;
     case 'review.pending': {
       const p = parseJSON(ev.payload?.text);
       const runId = ev.run_id || p.run_id;
       if (runId) S.reviews.set(runId, { run_id: runId, agenda: p.agenda || '', docs: p.docs || [], date: '' });
-      if (live) announce('확인함에 새 문서가 올라왔습니다');
+      if (live) announce('내 할 일에 승인할 문서가 올라왔습니다');
+      scheduleHumanRefresh();
+      break;
+    }
+    case 'human.pending':
+      if (live) announce('내 할 일에 확인할 일이 올라왔습니다');
+      scheduleHumanRefresh();
+      break;
+    case 'human.resolved':
+      scheduleHumanRefresh();
+      break;
+    case 'health.warning': {
+      const text = String(ev.payload?.text || ev.payload?.error || '').trim();
+      if (text && !S.health.some(h => h.text === text)) S.health.push({ id: `hw-${t}-${S.health.length}`, text, t });
+      if (S.health.length > 20) S.health.shift();
+      renderTodoSoon();
       break;
     }
     default:
@@ -344,6 +391,7 @@ function li(kind, ev, cls, agentName) {
   el.className = `msg ${cls}`;
   el.dataset.kind = kind;
   if (agentName) el.dataset.agent = agentName;
+  if (ev.run_id) el.dataset.run = ev.run_id;
   el.dataset.t = String(tsMs(ev));
   return el;
 }
@@ -464,9 +512,11 @@ function render(ev) {
 
     // 라운드 회의 (07 §5-3)
     case 'meeting.round': {
-      const [head, who = ''] = String(p.text || '').split(' — ');
+      const [head, rest = ''] = String(p.text || '').split(' — ');
+      const left = /\s*·\s*남은 시간 (\d+)분/.exec(rest);
+      const who = left ? rest.replace(left[0], '') : rest;
       el = li('run', ev, 'm-banner round');
-      el.innerHTML = `<p class="m-line"><b>${esc(head)}</b></p><time class="num">${clock(tsMs(ev))}</time>${
+      el.innerHTML = `<p class="m-line"><b>${esc(head)}</b>${left ? `, 남은 시간 ${left[1]}분` : ''}</p><time class="num">${clock(tsMs(ev))}</time>${
         who ? `<p class="m-who">${esc(who.split(', ').map(shortName).join(', '))}</p>` : ''}`;
       break;
     }
@@ -483,25 +533,40 @@ function render(ev) {
     case 'notion.error':
       el = li('error', ev, 'm-error');
       el.innerHTML = meta(ev.type === 'health.warning' ? '점검 경고' : '노션 접근 오류', ev) + textBlock(p.text || p.error || '', 6);
-      if (Date.now() - tsMs(ev) < 60000) toast(ev.type === 'health.warning' ? '점검 경고가 있습니다. 채팅을 확인하세요.' : '노션 접근 오류가 있습니다.', 'error');
+      if (Date.now() - tsMs(ev) < 60000) toast(ev.type === 'health.warning' ? '점검 경고가 있습니다. 내 할 일 탭을 확인하세요.' : '노션 접근 오류가 있습니다.', 'error');
       break;
     case 'meeting.notice':
       el = li('run', ev, 'm-sys');
       el.innerHTML = `<p class="m-line">${esc(p.text || '')}</p><time class="num">${clock(tsMs(ev))}</time>`;
       break;
 
+    // 사람이 정할 일 — 대화 탭에는 확인 버튼을 두지 않고, 내 할 일 탭으로 가는 알림 줄만 남긴다
     case 'review.pending': {
       const q = parseJSON(p.text);
-      const runId = ev.run_id || q.run_id;
-      if (!runId || document.querySelector(`#msg-list .review-card[data-run-id="${CSS.escape(runId)}"]`)) return null;
-      el = li('talk', ev, 'm-review');
-      el.innerHTML = meta('확인 요청', ev) + reviewCardHTML({ run_id: runId, agenda: q.agenda, docs: q.docs || [] });
+      el = todoNotice(ev, `문서 승인: ${q.agenda || '회의 문서'}`);
+      break;
+    }
+    case 'human.pending': {
+      const q = parseJSON(p.text);
+      el = todoNotice(ev, `${KIND_LABEL[q.kind] || '확인'}: ${q.title || ''}`);
+      break;
+    }
+    case 'human.resolved': {
+      const q = parseJSON(p.text);
+      el = li('run', ev, 'm-sys');
+      el.innerHTML = `<p class="m-line">사람 확인 처리됨: ${esc(q.title || q.id || '')}</p><time class="num">${clock(tsMs(ev))}</time>`;
       break;
     }
 
     default:
       return null;
   }
+  return el;
+}
+
+function todoNotice(ev, what) {
+  const el = li('talk', ev, 'm-todo');
+  el.innerHTML = `<button type="button" class="m-line" data-goto-todo>내 할 일에 1건 <span class="mt-what">${esc(what)}</span></button><time class="num">${clock(tsMs(ev))}</time>`;
   return el;
 }
 
@@ -691,10 +756,13 @@ function renderHeader() {
   const eb = $('errors-btn');
   eb.dataset.count = String(S.errors);
   $('errors-n').textContent = String(S.errors);
+  const n = todoCount();
   const rb = $('review-btn');
-  rb.dataset.count = String(S.reviews.size);
-  $('review-n').textContent = String(S.reviews.size);
-  rb.setAttribute('aria-label', S.reviews.size ? `확인함, 승인 대기 ${S.reviews.size}건` : '확인함, 대기 없음');
+  rb.dataset.count = String(n);
+  $('review-n').textContent = String(n);
+  rb.setAttribute('aria-label', n ? `내 할 일, 대기 ${n}건` : '내 할 일, 대기 없음');
+  $('todo-count').textContent = n ? ` (${n})` : '';
+  $('tab-todo').setAttribute('aria-label', n ? `내 할 일, ${n}건` : '내 할 일');
   renderTitleBlock();
   dirty.header = false;
 }
@@ -709,7 +777,7 @@ function renderTitleBlock() {
     $('tbk-run').textContent = S.run.crew;
     $('tbk-state').textContent = stalled
       ? `${durWords((now - S.run.lastEventAt) / 1000)}째 새 소식이 없습니다. 막혔는지 확인해 보세요.`
-      : mode + (S.run.round ? `, ${S.run.round}` : '') + (S.queued ? `, 대기 ${S.queued}건` : '');
+      : mode + (S.run.round ? `, ${S.run.round}` : '') + (leftMin() != null ? `, 남은 시간 ${leftMin()}분` : '') + (S.queued ? `, 대기 ${S.queued}건` : '');
     $('tbk-time').textContent = dur((now - S.run.startedAt) / 1000);
   } else if (S.lastRun) {
     tb.dataset.state = S.lastRun.result === 'failed' ? 'failed' : 'idle';
@@ -727,10 +795,22 @@ function renderTitleBlock() {
   }
 }
 
+// 회의 남은 시간(분) — 라운드 시작 때 서버가 알린 값에서 지난 시간을 뺀다. 모르면 null.
+function leftMin() {
+  if (!S.run || S.run.left == null) return null;
+  return Math.max(0, S.run.left - Math.floor((Date.now() - S.run.leftAt) / 60000));
+}
+
+// 열린 방 하나 — 회의면 회의실, 단독 작업이면 작업실, 실행이 없으면 없음 (docs/renewal.md 5-7)
+function renderRoom() {
+  setOpenRoom($('floorplan'), S.run ? (isMeeting() ? 'meeting' : 'work') : null, S.run ? S.run.crew : '');
+}
+
 function renderDirty() {
   if (dirty.board.size) renderBoard();
-  if (dirty.rooms) { updateRoomCounts(S.agents.values()); dirty.rooms = false; }
+  if (dirty.rooms) { updateRoomCounts(S.agents.values()); renderRoom(); dirty.rooms = false; }
   if (dirty.header) renderHeader();
+  renderRunSelect();
 }
 
 let flashTimer = null;
@@ -753,7 +833,8 @@ function scheduleStatusRefresh(delay = 300) {
 async function refreshStatus({ reconcile = false } = {}) {
   let s;
   try { s = await getJSON('/api/status'); } catch (_) { return; }
-  S.queued = s.queued || 0;
+  S.waiting = Array.isArray(s.waiting) ? s.waiting : [];
+  S.queued = Math.max(s.queued || 0, S.waiting.length);
   S.busy = !!s.busy;
   S.progress = s.progress || { state: s.busy ? 'waiting' : 'idle', reason: '' };
   S.progressCrew = s.crew || '';
@@ -764,13 +845,19 @@ async function refreshStatus({ reconcile = false } = {}) {
     // 버퍼 밖에서 시작·종료된 실행을 서버 상태로 맞춘다
     if (s.busy && !S.run && s.crew) {
       const st = s.started_at ? Date.parse(s.started_at.slice(0, 23)) : Date.now();
-      S.run = { crew: s.crew, startedAt: Number.isFinite(st) ? st : Date.now(), llmTokens: 0, lastEventAt: Date.now(), participants: new Set() };
+      S.run = {
+        crew: s.crew, startedAt: Number.isFinite(st) ? st : Date.now(), llmTokens: 0, lastEventAt: Date.now(), participants: new Set(),
+        runId: s.run_id || '', mode: S.runModes.get(s.run_id) || '',
+      };
+      dirty.rooms = true;
     } else if (!s.busy && S.run) {
       S.lastRun = { crew: S.run.crew, result: s.status === 'failed' ? 'failed' : s.status === 'completed' ? 'completed' : 'unknown', elapsed: null, error: s.error || '' };
       S.run = null;
       resetAgents(false);
+      dirty.rooms = true;
     }
   }
+  renderQueue();
   if (!S.busy && !S.queued) document.querySelectorAll('#crew-buttons button.queued').forEach(b => b.classList.remove('queued'));
   dirty.header = true;
   renderDirty();
@@ -795,7 +882,22 @@ function renderProgress() {
   $('pp-crew').textContent = S.progressCrew || '';
   $('pp-reason').textContent = st === 'active' ? '' : (S.progress.reason || '');
   $('pp-time').textContent = S.progressStart && Number.isFinite(S.progressStart) ? dur((Date.now() - S.progressStart) / 1000) : '';
+  const left = leftMin();
+  $('pp-left').textContent = left != null ? `남은 시간 ${left}분` : '';
   if (prev && prev !== st && st === 'stalled') announce(`멈춤: ${S.progress.reason || ''}`);
+}
+
+// 대기열 — 안건과 순서. 방이 하나라 뒤에 온 실행은 여기서 차례를 기다린다.
+const QUEUE_SHOW = 5;
+function renderQueue() {
+  const box = $('queue-pop');
+  const w = S.waiting;
+  if (!w.length) { box.hidden = true; return; }
+  box.hidden = false;
+  $('qp-n').textContent = String(w.length);
+  $('qp-list').innerHTML = w.slice(0, QUEUE_SHOW).map((it, i) =>
+    `<li><span class="qp-no num">${i + 1}</span><span class="qp-agenda" title="${esc(it.run_id || '')}">${esc(it.agenda || it.run_id || '이름 없는 실행')}</span></li>`).join('')
+    + (w.length > QUEUE_SHOW ? `<li class="qp-more">외 ${w.length - QUEUE_SHOW}건</li>` : '');
 }
 
 // ── 연결 ──
@@ -847,7 +949,7 @@ function connect() {
     if (gen !== conn.gen) return;
     setConn('open');
     conn.attempt = 0;
-    refreshReviews();
+    refreshHuman();
   };
   ws.onmessage = (e) => {
     if (gen !== conn.gen) return;
@@ -920,41 +1022,296 @@ function hardReset() {
   dirty.header = true;
 }
 
-// ── 확인함 ──
-async function refreshReviews() {
-  let items;
-  try { items = await getJSON('/api/review'); } catch (_) { return; }
-  const before = S.reviews.size;
-  S.reviews.clear();
-  for (const it of items) S.reviews.set(it.run_id, it);
-  // 메신저 카드 중 이미 처리된 것은 버튼을 거둔다 (다른 탭·이전 세션에서 처리한 경우)
-  document.querySelectorAll('#msg-list .review-card').forEach(card => {
-    if (!S.reviews.has(card.dataset.runId) && !card.dataset.done) markReviewDone(card.dataset.runId, '이미 처리된 문서입니다.');
-  });
-  // 버퍼 밖으로 밀려나 카드가 없는 대기 항목은 메신저 끝에 다시 띄운다
-  const missing = items.filter(it => !document.querySelector(`#msg-list .review-card[data-run-id="${CSS.escape(it.run_id)}"]`));
-  if (missing.length) {
-    appendMessages(missing.map(it => {
-      const el = document.createElement('li');
-      el.className = 'msg m-review';
-      el.dataset.kind = 'talk';
-      el.innerHTML = `<div class="m-meta"><span class="m-who">승인 대기</span><time class="num">${esc(it.date || '')}</time></div>${reviewCardHTML(it)}`;
-      return el;
-    }), true);
-  }
-  if (S.reviews.size !== before) dirty.header = true;
-  renderDirty();
-  if ($('review-dialog').open) renderReviewDialog();
+// ── 내 할 일 (사람 확인 항목, 문서 승인, 자체 확정 내역, 조치할 오류) ──
+const KIND_LABEL = {
+  target: '대상 확인', task: '작업 확인', workspace: '워크스페이스 확인', doc_location: '문서 위치',
+  assignment: '부서 배정', decision: '결정 컨펌', direction: '방향성 확인', error: '오류 조치',
+};
+
+function todoCount() {
+  return S.human.pending.length + S.reviews.size + S.health.length;
 }
 
-function renderReviewDialog() {
-  const box = $('review-list');
-  if (!S.reviews.size) {
-    box.innerHTML = '<p class="empty">승인을 기다리는 문서가 없습니다. 여러 명을 불러 회의를 열면 끝난 뒤 회의록과 결정사항 초안이 여기에 올라옵니다.</p>';
+let humanTimer = null;
+function scheduleHumanRefresh(delay = 250) {
+  clearTimeout(humanTimer);
+  humanTimer = setTimeout(refreshHuman, delay);
+}
+
+async function refreshHuman() {
+  let data;
+  try {
+    data = await getJSON('/api/human');
+  } catch (_) {
+    // 사람 확인 API가 없거나 실패하면 승인 문서만이라도 보인다
+    try { data = { pending: S.human.pending, self_confirmed: S.human.self, reviews: await getJSON('/api/review') }; } catch (_) { return; }
+  }
+  S.human.pending = Array.isArray(data.pending) ? data.pending : [];
+  S.human.self = Array.isArray(data.self_confirmed) ? data.self_confirmed : [];
+  S.reviews.clear();
+  for (const it of data.reviews || []) S.reviews.set(it.run_id, it);
+  dirty.header = true;
+  renderTodo();
+  renderDirty();
+}
+
+let todoQueued = false;
+function renderTodoSoon() {
+  if (todoQueued) return;
+  todoQueued = true;
+  requestAnimationFrame(() => { todoQueued = false; renderTodo(); dirty.header = true; renderDirty(); });
+}
+
+function refHTML(r) {
+  r = String(r ?? '');
+  return /^https?:\/\//.test(r)
+    ? `<a href="${esc(r)}" target="_blank" rel="noopener noreferrer">${esc(r)}</a>`
+    : `<code>${esc(r)}</code>`;
+}
+
+function whenText(v) {
+  if (!v) return '';
+  const ms = typeof v === 'number' ? v : Date.parse(String(v).slice(0, 23));
+  if (!Number.isFinite(ms)) return String(v);
+  const d = new Date(ms);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function humanCardHTML(it) {
+  const opts = (it.options || []).map(o =>
+    `<button type="button" data-human-choice="${esc(o.key)}">${esc(o.label || o.key)}</button>`).join('');
+  const refs = (it.refs || []).filter(Boolean).map(r => `<li>${refHTML(r)}</li>`).join('');
+  return `<article class="todo-card" data-human-id="${esc(it.id)}" data-kind="${esc(it.kind || '')}">
+    <div class="tc-head">
+      <span class="tc-kind">${esc(KIND_LABEL[it.kind] || it.kind || '확인')}</span>
+      ${it.workspace ? `<span class="ws-badge">${esc(it.workspace)}</span>` : ''}
+      <time class="num">${esc(whenText(it.created_at))}</time>
+    </div>
+    <p class="tc-title">${esc(it.title || '제목 없는 확인 항목')}</p>
+    ${it.why ? `<p class="tc-why">${esc(it.why)}</p>` : ''}
+    ${refs ? `<div class="tc-refs"><span>근거</span><ul>${refs}</ul></div>` : ''}
+    ${it.run_id || it.task_id ? `<p class="tc-room">${it.run_id ? `방 <code>${esc(it.run_id)}</code>` : ''}${it.task_id ? ` 작업 <code>${esc(it.task_id)}</code>` : ''}</p>` : ''}
+    ${(it.options || []).some(o => o.key === 'free')
+      ? `<label class="tc-note"><span>메모</span><input type="text" data-human-note maxlength="500"
+           placeholder="수정이나 직접 결정은 여기에 적고 해당 버튼을 누릅니다"></label>` : ''}
+    <div class="rc-actions">${opts || '<span class="empty">선택지가 없습니다.</span>'}</div>
+    <p class="rc-result" role="status"></p>
+  </article>`;
+}
+
+function healthCardHTML(h) {
+  return `<article class="todo-card" data-health-id="${esc(h.id)}" data-kind="error">
+    <div class="tc-head"><span class="tc-kind">점검 경고</span><time class="num">${esc(whenText(h.t))}</time></div>
+    <p class="tc-why">${esc(h.text)}</p>
+    <div class="rc-actions"><button type="button" data-health-dismiss>조치했음</button></div>
+  </article>`;
+}
+
+function selfRowHTML(rec) {
+  return `<li class="sc-row" data-self-id="${esc(rec.id)}">
+    <div class="sc-main">
+      <span class="sc-what">${esc(rec.what || KIND_LABEL[rec.kind] || rec.kind || '')}</span>
+      <b class="sc-value">${esc(rec.value ?? '')}</b>
+      ${rec.overridden ? '<span class="sc-tag">사람이 바꿈</span>' : ''}
+    </div>
+    ${rec.basis ? `<p class="sc-basis">근거: ${esc(rec.basis)}</p>` : ''}
+    <p class="sc-meta">${esc(rec.by || '')}${rec.workspace ? ` · ${esc(rec.workspace)}` : ''}${rec.run_id ? ` · 방 <code>${esc(rec.run_id)}</code>` : ''} · <time class="num">${esc(whenText(rec.at))}</time>
+      <button type="button" class="sc-change" data-self-change aria-expanded="false">바꾸기</button></p>
+    <form class="sc-form" data-self-form hidden>
+      <label class="sr-only" for="sc-in-${esc(rec.id)}">새 값</label>
+      <input id="sc-in-${esc(rec.id)}" name="value" type="text" placeholder="새 값" value="${esc(rec.value ?? '')}">
+      <button type="submit" class="primary">사람 결정으로 바꾸기</button>
+      <button type="button" data-self-cancel>취소</button>
+      <p class="rc-result" role="status"></p>
+    </form>
+  </li>`;
+}
+
+function renderTodo() {
+  const hl = $('human-list');
+  const cards = [...S.health.map(healthCardHTML), ...S.human.pending.map(humanCardHTML)];
+  hl.innerHTML = cards.length ? cards.join('') : '<p class="empty">지금 정할 일이 없습니다. 에이전트가 사람 판단이 필요한 것을 만나면 여기에 올라옵니다.</p>';
+
+  const rl = $('review-list');
+  rl.innerHTML = S.reviews.size
+    ? [...S.reviews.values()].map(it =>
+      `<section class="review-item">${it.date ? `<p class="ri-date num">${esc(it.date)}</p>` : ''}${reviewCardHTML(it)}</section>`).join('')
+    : '<p class="empty">승인을 기다리는 문서가 없습니다. 여러 명을 불러 회의를 열면 끝난 뒤 회의록과 결정사항 초안이 여기에 올라옵니다.</p>';
+
+  // 바꾸는 중인 입력은 지우지 않는다 — 다른 이벤트로 목록이 다시 그려져도 입력이 남게
+  const editing = document.activeElement?.closest?.('[data-self-id]')?.dataset.selfId;
+  const sl = $('self-list');
+  if (editing && sl.contains(document.activeElement)) return;
+  sl.innerHTML = S.human.self.length
+    ? S.human.self.map(selfRowHTML).join('')
+    : '<li class="empty">아직 자체 확정한 것이 없습니다.</li>';
+}
+
+async function onHumanChoice(btn) {
+  const card = btn.closest('[data-human-id]');
+  const id = card?.dataset.humanId;
+  if (!id) return;
+  const buttons = card.querySelectorAll('button');
+  const result = card.querySelector('.rc-result');
+  const noteEl = card.querySelector('[data-human-note]');
+  const note = noteEl ? noteEl.value.trim() : '';
+  if (btn.dataset.humanChoice === 'free' && !note) {
+    result.textContent = '메모 칸에 내용을 적은 뒤 다시 누르세요.';
+    noteEl?.focus();
     return;
   }
-  box.innerHTML = [...S.reviews.values()].map(it =>
-    `<section class="review-item">${it.date ? `<p class="ri-date num">${esc(it.date)}</p>` : ''}${reviewCardHTML(it)}</section>`).join('');
+  buttons.forEach(b => { b.disabled = true; });
+  btn.setAttribute('aria-busy', 'true');
+  result.textContent = '보내는 중';
+  try {
+    const data = await getJSON(`/api/human/${encodeURIComponent(id)}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ choice: btn.dataset.humanChoice, note }),
+    });
+    if (data.error || data.ok === false) {
+      result.textContent = `처리하지 못했습니다. ${data.error || '원인 미상'}. 다시 시도할 수 있습니다.`;
+      buttons.forEach(b => { b.disabled = false; });
+    } else {
+      toast(`${btn.textContent}(으)로 정했습니다.`);
+    }
+  } catch (e) {
+    result.textContent = `처리하지 못했습니다. ${e.message}. 다시 시도할 수 있습니다.`;
+    buttons.forEach(b => { b.disabled = false; });
+  } finally {
+    btn.removeAttribute('aria-busy');
+    refreshHuman();
+  }
+}
+
+async function onSelfOverride(form) {
+  const row = form.closest('[data-self-id]');
+  const rec = S.human.self.find(r => r.id === row?.dataset.selfId);
+  if (!rec) return;
+  const value = form.elements.value.value.trim();
+  const result = form.querySelector('.rc-result');
+  if (!value) { result.textContent = '새 값을 입력해 주세요.'; return; }
+  const buttons = form.querySelectorAll('button');
+  buttons.forEach(b => { b.disabled = true; });
+  result.textContent = '보내는 중';
+  try {
+    const data = await getJSON('/api/human-override', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspace: rec.workspace || '', ref: rec.id, value, note: '' }),
+    });
+    if (data.error || data.ok === false) {
+      result.textContent = `바꾸지 못했습니다. ${data.error || '원인 미상'}.`;
+      buttons.forEach(b => { b.disabled = false; });
+      return;
+    }
+    toast('사람 결정으로 바꿨습니다.');
+    document.activeElement?.blur();   // 입력 중이면 renderTodo가 목록을 지키므로 초점을 놓고 다시 그린다
+    refreshHuman();
+  } catch (e) {
+    result.textContent = `바꾸지 못했습니다. ${e.message}.`;
+    buttons.forEach(b => { b.disabled = false; });
+  }
+}
+
+function toggleSelfForm(row, open) {
+  const form = row.querySelector('[data-self-form]');
+  const btn = row.querySelector('[data-self-change]');
+  form.hidden = !open;
+  btn.setAttribute('aria-expanded', String(open));
+  if (open) { const inp = form.elements.value; inp.focus(); inp.select(); } else btn.focus();
+}
+
+function wireTodo() {
+  const panel = $('todo-panel');
+  panel.addEventListener('click', (e) => {
+    const choice = e.target.closest('[data-human-choice]');
+    if (choice) return onHumanChoice(choice);
+    const dismiss = e.target.closest('[data-health-dismiss]');
+    if (dismiss) {
+      const id = dismiss.closest('[data-health-id]')?.dataset.healthId;
+      S.health = S.health.filter(h => h.id !== id);
+      renderTodo(); dirty.header = true; renderDirty();
+      return;
+    }
+    const row = e.target.closest('[data-self-id]');
+    if (row && e.target.closest('[data-self-change]')) return toggleSelfForm(row, row.querySelector('[data-self-form]').hidden);
+    if (row && e.target.closest('[data-self-cancel]')) return toggleSelfForm(row, false);
+  });
+  panel.addEventListener('submit', (e) => {
+    const form = e.target.closest('[data-self-form]');
+    if (!form) return;
+    e.preventDefault();
+    onSelfOverride(form);
+  });
+  panel.addEventListener('keydown', (e) => {
+    const form = e.target.closest?.('[data-self-form]');
+    if (form && e.key === 'Escape') { e.preventDefault(); toggleSelfForm(form.closest('[data-self-id]'), false); }
+  });
+}
+
+// ── 탭 ──
+function setTab(tab, { focus = false } = {}) {
+  ui.tab = tab === 'talk' ? 'talk' : 'todo';
+  const talk = ui.tab === 'talk';
+  for (const [id, on] of [['tab-todo', !talk], ['tab-talk', talk]]) {
+    const b = $(id);
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
+  $('todo-panel').hidden = talk;
+  $('talk-panel').hidden = !talk;
+  if (talk && ui.atBottom) scrollToBottom();
+  if (!talk) refreshHuman();
+  if (focus) $(talk ? 'tab-talk' : 'tab-todo').focus();
+}
+
+function wireTabs() {
+  const tabs = [$('tab-todo'), $('tab-talk')];
+  tabs.forEach((b, i) => {
+    b.addEventListener('click', () => setTab(i ? 'talk' : 'todo'));
+    b.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      setTab(i ? 'todo' : 'talk', { focus: true });
+    });
+  });
+}
+
+// ── 방 고르기 (지난 실행) ──
+const MAX_RUNS = 40;
+function noteRun(runId, label) {
+  if (!runId) return;
+  const had = S.runs.has(runId);
+  if (had && (!label || S.runs.get(runId))) return;
+  S.runs.set(runId, label || S.runs.get(runId) || '');
+  if (S.runs.size > MAX_RUNS) {
+    const old = S.runs.keys().next().value;
+    if (old !== ui.runFilter) S.runs.delete(old);
+  }
+  runsDirty = true;
+}
+let runsDirty = false;
+function renderRunSelect() {
+  if (!runsDirty) return;
+  runsDirty = false;
+  const sel = $('run-select');
+  const opts = ['<option value="">전체</option>'];
+  // 최근 것이 위로 오게
+  for (const [id, label] of [...S.runs.entries()].reverse()) {
+    opts.push(`<option value="${esc(id)}">${esc(label ? `${label.slice(0, 40)} (${id.slice(-6)})` : id)}</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  sel.value = S.runs.has(ui.runFilter) ? ui.runFilter : '';
+}
+
+function setRunFilter(runId) {
+  ui.runFilter = runId || '';
+  let style = $('run-filter-style');
+  if (!style) { style = document.createElement('style'); style.id = 'run-filter-style'; document.head.appendChild(style); }
+  style.textContent = ui.runFilter
+    ? `#msg-list > li:not([data-run="${ui.runFilter.replace(/["\\]/g, '\\$&')}"]) { display: none; }`
+    : '';
+  scrollToBottom();
 }
 
 function markReviewDone(runId, text) {
@@ -989,8 +1346,15 @@ async function onReviewAction(btn) {
     const data = await getJSON(`/api/review/${encodeURIComponent(runId)}/${action}`, { method: 'POST' });
     if (data.ok) {
       S.reviews.delete(runId);
-      markReviewDone(runId, action === 'approve' ? '승인했습니다. 초안은 output/meetings/에 남고, 노션 반영은 브라우저 UI에서 합니다.' : '반려했습니다. 초안을 지웠습니다.');
-      toast(action === 'approve' ? '승인했습니다.' : '반려했습니다.');
+      let msg = '반려했습니다. 초안을 지웠습니다.';
+      if (action === 'approve') {
+        const notes = (data.results || []).map(r => `${r.title}: ${r.error ? '노션 기록 실패 — ' + r.error : r.result}`).join(' / ');
+        msg = data.notion_ok === false
+          ? `승인했습니다. 노션 기록 일부가 실패했습니다(POST /api/review/${runId}/republish로 다시 시도). ${notes}`
+          : `승인했습니다. ${notes}`;
+      }
+      markReviewDone(runId, msg);
+      toast(action === 'approve' ? (data.notion_ok === false ? '승인했지만 노션 기록이 실패했습니다.' : '승인하고 노션에 기록했습니다.') : '반려했습니다.');
     } else {
       const why = data.error || (data.results || []).filter(r => r.error).map(r => `${r.title}: ${r.error}`).join(', ') || '원인 미상';
       document.querySelectorAll(`.review-card[data-run-id="${CSS.escape(runId)}"] .rc-result`).forEach(r => { r.textContent = `처리하지 못했습니다. ${why}. 다시 시도할 수 있습니다.`; });
@@ -1003,7 +1367,8 @@ async function onReviewAction(btn) {
     btn.removeAttribute('aria-busy');
     dirty.header = true;
     renderDirty();
-    if ($('review-dialog').open) renderReviewDialog();
+    // 결과 문구를 잠시 보인 뒤 목록을 서버 기준으로 다시 그린다
+    setTimeout(refreshHuman, 2500);
   }
 }
 
@@ -1075,6 +1440,7 @@ function openAgent(a, opener) {
   });
   $('agent-body').querySelector('[data-ap="filter"]').addEventListener('click', () => {
     $('agent-dialog').close();
+    setTab('talk');
     setAgentFilter(a.role, a.short);
   });
   openDialog('agent-dialog', opener);
@@ -1151,8 +1517,10 @@ function wireMessenger() {
       return;
     }
     const rv = e.target.closest('[data-review]');
-    if (rv) onReviewAction(rv);
+    if (rv) { onReviewAction(rv); return; }
+    if (e.target.closest('[data-goto-todo]')) setTab('todo', { focus: true });
   });
+  $('run-select').addEventListener('change', (e) => setRunFilter(e.target.value));
 
   $('font-down').addEventListener('click', () => changeFont(-1));
   $('font-up').addEventListener('click', () => changeFont(1));
@@ -1216,10 +1584,11 @@ async function sendMessage() {
       input.value = text;   // 되물었으면 원문을 돌려놓아 고쳐 보내게 한다
       autosize();
       note.dataset.kind = 'ask';
-      note.textContent = `${data.ask} 지시를 고쳐서 다시 보내 주세요.`;
+      note.textContent = data.human ? `${data.ask} 내 할 일 탭에서 정해 주세요.` : `${data.ask} 지시를 고쳐서 다시 보내 주세요.`;
+      if (data.human) scheduleHumanRefresh();
     } else {
       note.dataset.kind = 'ok';
-      note.textContent = `${data.mode === '회의' ? '회의로' : '작업으로'} 접수했습니다: ${data.agenda || ''}${S.busy ? '. 앞선 실행이 끝나면 시작합니다.' : ''}`;
+      note.textContent = `${data.mode === '회의' || (data.agents || []).length >= 2 ? '회의로' : '작업으로'} 접수했습니다: ${data.agenda || ''}${S.busy ? '. 앞선 실행이 끝나면 시작합니다.' : ''}`;
       scrollToBottom();
     }
   } catch (e) {
@@ -1347,12 +1716,9 @@ async function runCrew(name, btn) {
 
 // ── 상단바 ──
 function wireTopbar() {
-  $('review-btn').addEventListener('click', (e) => {
-    renderReviewDialog();
-    openDialog('review-dialog', e.currentTarget);
-    refreshReviews();
-  });
+  $('review-btn').addEventListener('click', () => setTab('todo', { focus: true }));
   $('errors-btn').addEventListener('click', () => {
+    setTab('talk');
     setAgentFilter(null);
     setFilter('error');
     $('msg-scroll').focus();
@@ -1431,7 +1797,11 @@ async function init() {
   wireComposer();
   wireTopbar();
   wireSettings();
+  wireTabs();
+  wireTodo();
   setFilter('all');
+  setTab('todo');
+  renderTodo();
 
   let agents = [], crews = [];
   try {

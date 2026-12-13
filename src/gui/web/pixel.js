@@ -226,10 +226,11 @@ function furnitureURL(kind) {
   return { url: c.toDataURL('image/png'), w, h };
 }
 
-function place(layer, kind, x, y, scale = 3) {
+function place(layer, kind, x, y, scale = 3, zone = 'lounge') {
   const { url, w, h } = furnitureURL(kind);
   const el = document.createElement('i');
   el.className = `px-deco px-${kind}`;
+  el.dataset.zone = zone;   // 열린 방에 맞는 가구만 보인다 (office.css #floorplan[data-room])
   el.style.left = x + '%';
   el.style.top = y + '%';
   el.style.width = (w * scale) + 'px';
@@ -263,17 +264,17 @@ export function buildDecor(floorplan) {
   for (let i = 0; i < 10; i++) {
     const p = seatPos('work', i);
     if (p.y > ZONES.work.y + ZONES.work.h - 8) break;
-    place(layer, 'desk', p.x, p.y + 8, 3);
+    place(layer, 'desk', p.x, p.y + 8, 3, 'work');
   }
-  // 회의실: 가운데 긴 탁자 둘
+  // 회의실: 가운데 긴 탁자 둘 (작업실과 같은 자리라 회의실이 열릴 때만 보인다)
   const m = ZONES.meeting;
-  place(layer, 'table', m.x + m.w / 2, m.y + m.h * 0.48, 4);
-  place(layer, 'table', m.x + m.w / 2, m.y + m.h * 0.80, 4);
+  place(layer, 'table', m.x + m.w / 2, m.y + m.h * 0.48, 4, 'meeting');
+  place(layer, 'table', m.x + m.w / 2, m.y + m.h * 0.80, 4, 'meeting');
   // 라운지: 소파, 화분, 정수기
   const l = ZONES.lounge;
   place(layer, 'sofa', l.x + l.w * 0.80, l.y + l.h * 0.78, 3);
   place(layer, 'plant', l.x + l.w - 2.5, l.y + 5, 3);
-  place(layer, 'plant', m.x + m.w - 3, m.y + 6, 3);
+  place(layer, 'plant', m.x + m.w - 3, m.y + 6, 3, 'room');
   place(layer, 'cooler', l.x + l.w * 0.62, l.y + l.h * 0.78, 3);
   const agentLayer = floorplan.querySelector('#agent-layer');
   floorplan.insertBefore(layer, agentLayer);

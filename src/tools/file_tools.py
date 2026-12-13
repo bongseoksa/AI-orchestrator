@@ -30,14 +30,42 @@ def _resolve(path_str: str) -> Path:
     return ORCH_ROOT / p
 
 
-def _validate_path(path_str: str) -> Path:
-    """경로가 프로젝트 범위 내인지 검증한다. 심볼릭 링크를 해석하여 경로 탈출을 방지."""
+def _validate_path(path_str: str, write: bool = False) -> Path:
+    """경로가 현재 워크스페이스의 허용 범위 안인지 검증한다(docs/renewal.md 5-8).
+
+    심볼릭 링크를 해석해 경로 탈출을 막고, 다른 워크스페이스의 레포, 저장 경로는 겹쳐 있어도 거절한다.
+    쓰기는 워크스페이스 정책(`file_write`)이 막을 수 있다. 설정이 없으면 레포 상위 폴더 전체를 허용한다."""
+    from src.core.workspace import WorkspaceViolation, current, registry
+
     p = _resolve(path_str).resolve(strict=False)
+    if _secret(p):
+        raise ValueError(f"비밀값 파일은 읽거나 쓸 수 없다: {p.name}")
     try:
-        p.relative_to(PROJECT_BASE)
-    except ValueError:
-        raise ValueError(f"허용 범위 밖 경로: {p}")
-    return p
+        return registry().check_path(current(), p, write=write)
+    except WorkspaceViolation as e:
+        raise ValueError(str(e)) from None
+
+
+_SECRET_NAMES = {".env", ".netrc", ".npmrc", ".pypirc", "id_rsa", "id_ed25519", "credentials.json"}
+_SECRET_SUFFIX = (".pem", ".key", ".p12", ".pfx")
+
+
+def _secret(p: Path) -> bool:
+    """토큰, 키가 들어 있을 수 있는 파일. 에이전트 도구로는 열지 않는다(웹 내용이 유출을 시킬 수 있다).
+    `.env.example`처럼 예시 파일은 허용한다."""
+    name = p.name
+    if name.endswith((".example", ".sample", ".template")):
+        return False
+    return (name in _SECRET_NAMES or name.startswith(".env") or name.endswith(_SECRET_SUFFIX)
+            or ".git" in p.parts or ".ssh" in p.parts)
+
+
+def _visible(path: Path) -> bool:
+    """목록에 보여도 되는가. 다른 워크스페이스 영역은 이름도 보이지 않는다."""
+    from src.core.workspace import current, registry
+
+    owners = registry().owners(path)
+    return not owners or current().id in owners
 
 
 @tool("list_directory")
@@ -49,7 +77,7 @@ def list_directory(directory: str) -> str:
 
     lines = []
     for item in sorted(target.iterdir()):
-        if item.name in IGNORE_DIRS or item.name.startswith("."):
+        if item.name in IGNORE_DIRS or item.name.startswith(".") or not _visible(item):
             continue
         prefix = "[DIR]  " if item.is_dir() else "[FILE] "
         lines.append(f"{prefix}{item.name}")
@@ -73,7 +101,7 @@ def list_directory_recursive(directory: str, max_depth: int = 3) -> str:
         except PermissionError:
             return
         for item in items:
-            if item.name in IGNORE_DIRS or item.name.startswith("."):
+            if item.name in IGNORE_DIRS or item.name.startswith(".") or not _visible(item):
                 continue
             if item.is_dir():
                 lines.append(f"{indent}{item.name}/")
@@ -101,7 +129,7 @@ def read_file(file_path: str) -> str:
 @tool("write_file")
 def write_file(file_path: str, content: str) -> str:
     """파일에 내용을 쓴다. 디렉토리가 없으면 자동 생성한다."""
-    target = _validate_path(file_path)
+    target = _validate_path(file_path, write=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
     return f"파일 생성 완료: {target} ({len(content)}자)"

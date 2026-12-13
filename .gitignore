@@ -61,3 +61,6 @@ gui_data/
 *.secret
 credentials.json
 serviceAccountKey.json
+
+# 워크스페이스 로컬 설정 (회사 경로 포함 가능, 예시만 커밋)
+config/workspaces.yaml

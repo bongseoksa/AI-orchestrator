@@ -39,8 +39,8 @@
       오류 <b class="num" id="errors-n">0</b>
     </button>
     <span id="errors-desc" hidden>누르면 메신저에서 오류만 봅니다</span>
-    <button type="button" class="tb-btn attn" id="review-btn" data-count="0" aria-haspopup="dialog">
-      확인함 <b class="num" id="review-n">0</b>
+    <button type="button" class="tb-btn attn" id="review-btn" data-count="0" aria-controls="todo-panel">
+      내 할 일 <b class="num" id="review-n">0</b>
     </button>
     <button type="button" class="tb-btn quiet" id="theme-btn" aria-pressed="false">밝은 화면</button>
     <button type="button" class="tb-btn quiet" id="settings-btn" aria-haspopup="dialog">설정</button>
@@ -54,8 +54,14 @@
   <b id="pp-label"></b>
   <span id="pp-crew"></span>
   <span id="pp-time" class="num"></span>
+  <span id="pp-left" class="num"></span>
   <span id="pp-reason"></span>
 </div>
+<!-- 대기열 — 방은 한 번에 하나라 뒤에 온 실행은 차례를 기다린다 (docs/renewal.md 5-7) -->
+<section id="queue-pop" aria-labelledby="qp-title" hidden>
+  <h2 id="qp-title">대기열 <b class="num" id="qp-n">0</b>건</h2>
+  <ol id="qp-list"></ol>
+</section>
 
 <main id="layout">
   <section id="office" aria-label="사무실">
@@ -108,44 +114,72 @@
     </div>
   </section>
 
-  <section id="messenger" aria-labelledby="msg-title">
-    <div class="msg-head">
-      <h2 id="msg-title">메신저</h2>
-      <div class="filters" role="radiogroup" aria-label="메시지 종류">
-        <button type="button" role="radio" aria-checked="true" data-filter="all">전체</button>
-        <button type="button" role="radio" aria-checked="false" data-filter="talk">대화</button>
-        <button type="button" role="radio" aria-checked="false" data-filter="thought">생각</button>
-        <button type="button" role="radio" aria-checked="false" data-filter="tool">도구</button>
-        <button type="button" role="radio" aria-checked="false" data-filter="run">진행</button>
-        <button type="button" role="radio" aria-checked="false" data-filter="error">오류</button>
-      </div>
-      <div class="font-ctl">
-        <button type="button" id="font-down" aria-label="메시지 글자 작게">가−</button>
-        <button type="button" id="font-up" aria-label="메시지 글자 크게">가+</button>
-      </div>
-    </div>
-    <div id="agent-filter" hidden>
-      <span id="agent-filter-text"></span>
-      <button type="button" id="agent-filter-clear">모두 보기</button>
+  <section id="messenger" aria-label="내 할 일과 사무실 대화">
+    <div class="panel-tabs" role="tablist" aria-label="오른쪽 패널">
+      <button type="button" role="tab" id="tab-todo" aria-controls="todo-panel" aria-selected="true">내 할 일<span id="todo-count" class="num"></span></button>
+      <button type="button" role="tab" id="tab-talk" aria-controls="talk-panel" aria-selected="false" tabindex="-1">사무실 대화</button>
     </div>
     <div id="conn-banner" hidden>
       <span id="conn-banner-text"></span>
       <button type="button" id="reconnect-now">지금 다시 연결</button>
     </div>
 
-    <div id="msg-scroll" tabindex="0" aria-label="메시지 목록">
-      <div id="msg-trimmed" hidden></div>
-      <ol id="msg-list"></ol>
-      <div id="msg-empty">
-        <p class="me-title">사내 메신저처럼 지시하세요.</p>
-        <p>담당자를 한 명 부르면 <b>작업</b>, 여러 명을 부르면 <b>회의</b>가 됩니다.
-          회의가 끝나면 회의록과 결정사항 초안이 확인함에 올라옵니다.</p>
-        <p class="me-eg">예: <code>@backend-senior @qa-engineer 결제 API 에러 처리 방식 정해줘</code></p>
-        <p>화면이나 UX를 정할 때는 <code>@design</code>으로 디자인 회의를 엽니다.
-          회의가 도는 동안 <code>@meeting 의견</code>을 보내면 다음 라운드에 반영됩니다.</p>
+    <!-- 내 할 일: 사람이 정할 것만. 에이전트 발언, 생각, 도구는 사무실 대화 탭에 있다 -->
+    <section id="todo-panel" role="tabpanel" aria-labelledby="tab-todo" tabindex="0">
+      <section class="todo-sec" aria-labelledby="todo-human-title">
+        <h2 id="todo-human-title">확인할 일</h2>
+        <div id="human-list"></div>
+      </section>
+      <section class="todo-sec" aria-labelledby="todo-review-title">
+        <h2 id="todo-review-title">문서 승인</h2>
+        <p class="todo-sub">승인하면 초안을 확정하고 노션 <code>에이전트 회의록</code>과 <code>의사결정 기록</code>에 씁니다(지시에 <code>#로컬</code>이 있던 회의는 쓰지 않습니다). 반려하면 초안 파일을 지웁니다.</p>
+        <div id="review-list"></div>
+      </section>
+      <section class="todo-sec" aria-labelledby="todo-self-title">
+        <h2 id="todo-self-title">자체 확정 내역</h2>
+        <p class="todo-sub">에이전트가 근거를 갖고 스스로 정한 것입니다. 다르게 정하려면 바꾸기를 누르세요. 사람 결정으로 바뀌고 영향받는 작업에 다시 반영됩니다.</p>
+        <ol id="self-list"></ol>
+      </section>
+    </section>
+
+    <!-- 사무실 대화: 메신저 흐름. 확인 버튼은 두지 않고 내 할 일로 보낸다 -->
+    <section id="talk-panel" role="tabpanel" aria-labelledby="tab-talk" tabindex="-1" hidden>
+      <div class="msg-head">
+        <div class="filters" role="radiogroup" aria-label="메시지 종류">
+          <button type="button" role="radio" aria-checked="true" data-filter="all">전체</button>
+          <button type="button" role="radio" aria-checked="false" data-filter="talk">대화</button>
+          <button type="button" role="radio" aria-checked="false" data-filter="thought">생각</button>
+          <button type="button" role="radio" aria-checked="false" data-filter="tool">도구</button>
+          <button type="button" role="radio" aria-checked="false" data-filter="run">진행</button>
+          <button type="button" role="radio" aria-checked="false" data-filter="error">오류</button>
+        </div>
+        <label class="run-pick"><span>방</span>
+          <select id="run-select" aria-label="실행(방) 고르기"><option value="">전체</option></select>
+        </label>
+        <div class="font-ctl">
+          <button type="button" id="font-down" aria-label="메시지 글자 작게">가−</button>
+          <button type="button" id="font-up" aria-label="메시지 글자 크게">가+</button>
+        </div>
       </div>
-    </div>
-    <button type="button" id="new-msgs" hidden>새 메시지 <span id="new-msgs-n">0</span>개</button>
+      <div id="agent-filter" hidden>
+        <span id="agent-filter-text"></span>
+        <button type="button" id="agent-filter-clear">모두 보기</button>
+      </div>
+
+      <div id="msg-scroll" tabindex="0" aria-label="메시지 목록">
+        <div id="msg-trimmed" hidden></div>
+        <ol id="msg-list"></ol>
+        <div id="msg-empty">
+          <p class="me-title">사내 메신저처럼 지시하세요.</p>
+          <p>담당자를 한 명 부르면 <b>작업</b>, 여러 명을 부르면 <b>회의</b>가 됩니다.
+            회의가 끝나면 회의록과 결정사항 초안이 내 할 일 탭에 올라옵니다.</p>
+          <p class="me-eg">예: <code>@backend-senior @qa-engineer 결제 API 에러 처리 방식 정해줘</code></p>
+          <p>화면이나 UX를 정할 때는 <code>@design</code>으로 디자인 회의를 엽니다.
+            회의가 도는 동안 <code>@meeting 의견</code>을 보내면 다음 라운드에 반영됩니다.</p>
+        </div>
+      </div>
+      <button type="button" id="new-msgs" hidden>새 메시지 <span id="new-msgs-n">0</span>개</button>
+    </section>
 
     <form id="composer" autocomplete="off">
       <div id="mention-pop" role="listbox" aria-label="담당자" hidden></div>
@@ -160,16 +194,6 @@
     </form>
   </section>
 </main>
-
-<!-- 확인함: 승인을 기다리는 회의 문서 -->
-<dialog id="review-dialog" class="sheet-dialog" aria-labelledby="review-title">
-  <div class="dlg-head">
-    <h2 id="review-title">확인함</h2>
-    <button type="button" class="dlg-close" data-close aria-label="확인함 닫기">닫기</button>
-  </div>
-  <p class="dlg-sub">승인하면 노션 '에이전트 회의록' 아래에 페이지로 올라갑니다. 반려하면 초안 파일을 지웁니다.</p>
-  <div id="review-list"></div>
-</dialog>
 
 <!-- 문서 미리보기 -->
 <dialog id="preview-dialog" class="doc-dialog" aria-labelledby="preview-title">

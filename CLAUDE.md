@@ -9,7 +9,8 @@
 - Phase별 워크플로우 정의
 - 환경 설정/모델 선정 상세: `ONBOARDING.md` 참조
 - CrewAI + Ollama 기반 자율 에이전트 실행 환경
-- 에이전트 사무실 GUI(`src/gui/`, `python main.py gui`): Crew 실행, 지시 채팅(라운드 회의), 확인함
+- 에이전트 사무실 GUI(`src/gui/`, `python main.py gui`): Crew 실행, 지시 채팅(부서 배정, 라운드 회의), 내 할 일(사람 확인, 확인함)
+- 리뉴얼(`docs/renewal.md`, 2026-12-13): 워크스페이스 분리, 작업 레지스트리, 부서 구조, 오케스트 기록. 구현 현황은 그 문서 11장
 
 ## AI 모델 & 에이전트 프레임워크
 
@@ -17,7 +18,7 @@
 - **LLM**: Ollama 로컬 모델. 기본은 두 Tier 모두 Gemma 4 12B(`gemma4:12b`). 26B는 장비가 감당할 때 `ORCH_HIGH_PERF_MODEL=gemma4:26b`로 Tier 1에만 쓴다
 - **GUI**: FastAPI + uvicorn (`127.0.0.1:8765` 고정)
 - **Python**: 3.13 (.venv 가상환경)
-- **의존성**: `requirements.txt` (crewai, fastapi, uvicorn)
+- **의존성**: `requirements.txt` (crewai, fastapi, uvicorn, pyyaml, httpx. 뒤 둘은 crewai가 이미 설치하지만 `src/core`, `src/tools/web_tools.py`가 직접 쓰므로 명시)
 - **실행**: `source .venv/bin/activate && python main.py <command>`
 - **모든 모델 라이선스**: Apache 2.0 (상업적 사용 무제한, 로열티 없음)
 
@@ -51,24 +52,38 @@
 ## 디렉토리 구조
 
 ```
-agents/               # 에이전트 YAML 정의 원본 (11개)
+agents/               # 에이전트 YAML 정의 원본 (11개, 부서 리더 페르소나)
+  departments/        # 부서 정의 (리더, 구성원, 역할 그룹, 도구, 결정 영역). docs/renewal.md 5-3
 config/
   notion_pages.json   # 노션 페이지 이름 ↔ ID 매핑 (유일한 원본)
+  workspaces.example.yaml  # 워크스페이스 설정 예시. 실제 설정 config/workspaces.yaml은 gitignored(회사 정보는 여기만)
 src/
+  core/               # 리뉴얼 핵심 (docs/renewal.md 5장). 모델 호출은 인자로 받는다
+    workspace.py      # 워크스페이스 설정과 분리 강제 (허용 경로, 노션, 저장 경로, 스레드별 현재 워크스페이스)
+    storage.py        # 파일 저장 규약 (원자적 쓰기, JSONL 덧붙임, 경로별 잠금)
+    tasks.py          # 작업 레지스트리와 작업 구분 (선택, 이어 하기, 새 작업, 묻기)
+    target.py         # 대상 판별 (태그 → 경로 → 레포 이름 → 노션 페이지 → 모델)
+    context.py        # 이전 맥락 요약(코드 작성), 작업 문서 위치
+    followup.py       # 오케스트 기록 (배정, 진행, 종료, 스냅숏, 브리핑, 추적 항목)
+    human.py          # 사람 확인 항목 큐, 자체 확정 내역, 뒤집기
+    departments.py    # 부서 로드, 리더 자기 배정, 회의 필요 판단, 부서 안 토의, 비판적 페르소나
+    decisions.py      # 쟁점 분류, 결정안, 결정 컨펌, 기록 대조
   config/
     llm.py            # Ollama LLM 설정 (로컬 전용 가드, 2-Tier 슬롯: 기본 둘 다 12B, ORCH_HIGH_PERF_MODEL로 Tier 1 변경)
     crew_logger.py    # Crew 실행 로거 (BaseEventListener 기반, logs/)
   tools/
     file_tools.py     # 파일 조작 도구 (크로스 레포 읽기/쓰기, 경로 안전성 검증). 상대경로는 이 레포 루트, 없으면 레포 상위 폴더 기준
-    notion_tools.py   # Notion REST API 도구 (읽기/쓰기/검색/수정/삭제/삽입)
+    notion_tools.py   # Notion REST API 도구 (읽기/쓰기/검색/수정/삭제/삽입). 노션을 끈 워크스페이스에서는 거절
+    web_tools.py      # 웹 검색, 페이지 읽기 (URL과 날짜를 붙임, 워크스페이스 정책으로 끔)
   gui/
     events.py         # OfficeEvent — 이벤트 단일 포맷
     bus.py            # WebSocket fan-out
     listener.py       # CrewAI 이벤트 캡처 (콘솔 + JSONL(gui_data/sessions/) + WS)
-    runner.py         # 순차 실행 큐 (ThreadPoolExecutor(1), 거절 없음)
-    dispatch.py       # 지시 채팅 — 라우터 + 라운드 회의(최대 3라운드) + 디자인 회의 패널 + 노션 문서 작업 + doc_name/trim
+    runner.py         # 순차 실행 큐 (방 하나, ThreadPoolExecutor(1), 대기열, 거절 없음)
+    dispatch.py       # 지시 채팅 — 대상 판별 → 작업 구분 → 라우터/리더 자기 배정 → 부서 안 토의 → 라운드 회의(최대 5라운드, 20분) → 결정 컨펌 + 디자인 회의 패널 + 노션 문서 작업
+    notion_context.py # 노션 사전 검토 — 회의, 단독 작업 시작 전에 관련 노션 자료의 주제, 위치, 내용을 읽어 프롬프트 맥락과 회의록에 넣는다(읽기 전용, Projects 아래만, 세션 안 같은 주제는 재사용)
     notion_docs.py    # 노션 문서 작업 — 코드가 레포 사실 시트와 노션 `AI-orchestrator` 본문을 모으고, 서기에이전트(로컬 모델)가 H2 섹션별로 편집안을 쓴다
-    review.py         # 확인함 — 파일 기반 승인 큐 (output/_review/). 승인은 초안 확정만 하고 노션에 쓰지 않는다
+    review.py         # 확인함 — 파일 기반 승인 큐 (워크스페이스 저장 경로/_review/). 승인하면 회의록을 노션 `에이전트 회의록` 하위 페이지로, 결정사항을 `의사결정 기록` 끝에 쓴다(`#로컬` 회의는 제외)
     progress.py       # 진행 판정 — 상단 '진행중' 표시의 근거. Ollama 응답 조각, 도구 실행이 있을 때만 진행중 (`/api/status`의 progress)
     health.py         # 환경 점검 — Ollama, 노션 연동 페이지 접근. 문제는 GUI 채팅에 `health.warning`으로 띄운다 (`/api/health`)
     server.py         # FastAPI (REST + WS + 정적), start_server() 127.0.0.1:8765
@@ -85,10 +100,10 @@ src/
     documentation/    # 문서 감사 — 서기관리 에이전트 + 노션 편집안 초안
     review/           # 외부인사 리뷰 — 외부인사 (Devil's Advocate)
     codegen/          # 코드 생성 — 설계 문서 기반 타 레포 코드 생성
-    notion_edit/      # AI 노션 편집안 — 키워드 검색 + AI 검증으로 블록 단위 편집안 작성
+    notion_edit/      # AI 노션 편집 — 키워드 검색 + AI 검증으로 블록 단위 편집안을 쓰고 노션 API로 반영 (--dry-run은 편집안만)
     (각 Crew: config/agents.yaml + config/tasks.yaml + crew.py)
-scripts/              # setup.sh(로컬 환경 준비), 마일스톤 설계 스크립트(design_*.py 등), 동기화, 번역 유틸리티
-tests/                # test_dispatch.py(GUI 디스패처), test_llm.py(로컬 전용 LLM), test_progress.py(진행 판정) 자가검증 (pytest 없음, 직접 실행)
+scripts/              # setup.sh(로컬 환경 준비), 마일스톤 설계 스크립트(design_*.py 등), 리뉴얼 측정(measure_baseline.py, measure_renewal.py), 동기화, 번역 유틸리티
+tests/                # test_dispatch.py(GUI 디스패처), test_renewal.py(리뉴얼), test_llm.py(로컬 전용 LLM), test_progress.py(진행 판정) 자가검증 (pytest 없음, 직접 실행)
 docs/                 # 설계 문서 (gui/: GUI 설계 01~08, meeting-notes/)
 .claude/agents/       # 이 레포에서 사용하는 Claude Code 서브에이전트
 .claude/settings.json # Claude Code 프로젝트 설정 (Stop 훅: 레포 변경 시 노션 반영 점검)
@@ -113,9 +128,11 @@ python main.py               # 명령어 목록
 python main.py gui           # http://127.0.0.1:8765 (브라우저 자동 열림, 종료 Ctrl+C). 시작 전에 Ollama 점검/기동
 # 지시 채팅: "노션 ... 최신화/반영/수정" 같은 노션 문서 지시나 `@docs`는 서기에이전트가 편집안만 만든다(output/notion-update-draft.md, 사실 시트 output/notion-repo-facts.md)
 # 라운드 회의 설정(선택, 셸 환경변수): MEETING_MAX_ROUNDS, MEETING_PARALLEL, MEETING_TIME_LIMIT_SEC (.env.example 참고)
+# 지시 채팅의 회의와 단독 작업은 시작 전에 노션 사전 검토를 한다(src/gui/notion_context.py). 끄려면 ORCH_NOTION_PREREVIEW=0
 
 # === 테스트 (LLM, 노션 호출 없음) ===
 python tests/test_dispatch.py
+python tests/test_renewal.py
 python tests/test_llm.py
 python tests/test_progress.py
 
@@ -134,29 +151,29 @@ python main.py review        # 외부인사 리뷰 (Devil's Advocate)
 python main.py codegen web "학습 페이지 컴포넌트 생성"     # web 레포에 코드 생성
 python main.py codegen server "API 엔드포인트 생성"        # server 레포에 코드 생성
 python main.py codegen orchestrator "스크립트 생성"        # orchestrator 레포에 코드 생성
+# 대상 레포는 워크스페이스 설정에서 읽는다. 기본 워크스페이스 밖 레포는 <워크스페이스>/<repo>, 파일 쓰기를 끈 워크스페이스는 거절
 
-# === 노션 직접 조작 (CLI): 읽기, 검색만 쓴다 ("노션 작성 원칙"의 노션 편집 경로) ===
+# === 노션 직접 조작 (CLI, 노션 API) ===
 python main.py notion list                                # 페이지 목록
 python main.py notion read <페이지>                       # 페이지 읽기 (전체)
 python main.py notion search <페이지> <키워드>            # 블록 검색 (ID+맥락)
-# 아래 쓰기 명령은 코드에 있지만 노션 편집에 쓰지 않는다 (편집은 브라우저 UI)
 python main.py notion write <페이지> "마크다운 내용"       # 페이지에 추가
 python main.py notion update <블록ID> "새 내용"            # 블록 수정
 python main.py notion delete <블록ID>                     # 블록 삭제
 python main.py notion insert <페이지> <기준블록ID> "내용"  # 블록 뒤에 삽입
 
-# === AI 노션 편집안 (AI 모델이 읽기+검색+검증 후 편집안 작성, 노션 반영은 브라우저 UI) ===
-python main.py notion-edit <페이지> "편집 지시"            # 결과: output/notion-edit-result.md
+# === AI 노션 편집 (노션 편집 에이전트가 읽기+검색+검증 후 노션 API로 반영, 다시 읽어 확인) ===
+python main.py notion-edit <페이지> "편집 지시"            # 결과(편집안+반영 결과): output/notion-edit-result.md
+python main.py notion-edit --dry-run <페이지> "편집 지시"  # 편집안만 쓰고 노션은 고치지 않음
 # 예: python main.py notion-edit 의사결정 "Step 4 상태를 완료로 변경"
 # 예: python main.py notion-edit 기획서 "카테고리 절 아래에 '구현 →'으로 시작하는 연결 줄 추가"
 
-# === 산출물 관리: 노션 쓰기 경로라 노션 편집에 쓰지 않는다 ("노션 작성 원칙") ===
+# === 산출물 관리 (노션 쓰기) ===
 python main.py artifacts       # 산출물 레지스트리 동기화 (로컬 → 노션)
 python main.py meetings        # 에이전트 회의록 동기화 (3개 레포 → 노션, 일자+주제별 하위 페이지)
 
 # === 유틸리티 스크립트 ===
 # 노션 동기화 (서기에이전트 초안의 페이지 섹션 전체를 해당 페이지 끝에 덧붙임, 기존 블록은 고치지 않음)
-# 노션 쓰기 경로라 노션 편집에 쓰지 않는다 ("노션 작성 원칙")
 python scripts/sync_notion.py              # 대화형 (페이지별 확인)
 python scripts/sync_notion.py --dry-run    # 미리보기만
 python scripts/sync_notion.py --auto       # 전체 자동 반영
@@ -183,7 +200,7 @@ python scripts/translate_content.py --questions-only  # 질문만
 | DocumentationCrew | 서기관리 | 문서 감사, CHANGELOG, 노션 편집안 초안 |
 | ReviewCrew | 외부인사 | Devil's Advocate, 경쟁력 분석 |
 | CodegenCrew | 코드 생성 개발자 *(인라인)* | 타 레포(web/server) 코드 파일 생성 |
-| NotionEditCrew | 노션 편집 에이전트 *(인라인)* | 키워드 검색 → AI 검증 → 블록 단위 편집안 |
+| NotionEditCrew | 노션 편집 에이전트 *(인라인)* | 키워드 검색 → AI 검증 → 블록 단위 편집안 → 노션 반영 |
 
 > YAML 정의(`agents/`): 11개 — Crew 내 `config/agents.yaml`로 관리되는 에이전트
 > 인라인 정의: 2개 — CodegenCrew, NotionEditCrew의 에이전트는 `agents/`에 원본 YAML 없이 각 Crew의 `config/agents.yaml`에만 정의
@@ -208,13 +225,17 @@ python scripts/translate_content.py --questions-only  # 질문만
 | `insert_after_notion_block` | notion_tools.py | 특정 블록 뒤에 삽입 |
 | `create_notion_child_page` | notion_tools.py | 부모 페이지 아래에 자식 페이지 생성 |
 | `query_notion_database` | notion_tools.py | 데이터베이스 쿼리 |
+| `web_search` | web_tools.py | 웹 검색 (결과마다 URL, 가져온 날짜. `work`에서는 꺼짐) |
+| `web_fetch` | web_tools.py | 웹 페이지 본문 읽기 (6000자, URL과 날짜) |
+
+GUI 지시 채팅에서 에이전트가 받는 도구는 부서 정의의 `tools`와 워크스페이스 정책으로 정한다(`src/gui/dispatch.py`의 `agent_tools`). 웹 도구를 받는 실행에는 쓰기 도구를 주지 않는다. 쓰기 도구(`write_file`, 노션 쓰기)는 실행 부서(`codegen-developer`, `notion-editor`)만 받고 @멘션으로만 부른다.
 
 ### Notion API 안전 마진
 
 - rich_text: 1860/2000자 (7% 여유)
 - blocks/request: 93/100개 (7% 여유)
 - 자동 청킹: 긴 텍스트는 1860자 단위로(코드 블록은 2000자 단위), 많은 블록은 93개 단위로 분할 전송. `src/tools/notion_tools.py` 기준이며 `scripts/sync_notion.py`는 나누지 않는다
-- `src/tools/notion_tools.py`의 마크다운 변환은 제목(h1~h3), 글머리 목록, 단락, 코드 블록만 만들고 인라인은 굵게(`**`)만 바꾼다. 표 셀(`table_row`)과 페이지 제목을 고치는 도구는 없다
+- `src/tools/notion_tools.py`의 마크다운 변환은 제목(h1~h3), 글머리 목록, 인용(`> `), 단락, 코드 블록만 만들고 인라인은 굵게(`**`)와 인라인 코드(백틱)만 바꾼다. 표 셀(`table_row`)과 페이지 제목을 고치는 도구는 없다
 - 읽기 도구와 쓰기 도구의 사용 범위: 아래 "노션 작성 원칙"의 노션 편집 경로 참고
 
 ## 개발 역할 분담 (필수 원칙)
@@ -241,7 +262,7 @@ python scripts/translate_content.py --questions-only  # 질문만
 
 ### 노션 작성 원칙
 
-노션 문서를 쓰고 고칠 때 따르는 규칙의 원본은 이 섹션 하나다(기준 2026-12-05). Claude Code, `.claude/agents/` 서브에이전트, Crew(`python main.py docs`, `python main.py notion-edit`)가 모두 이 섹션을 따르고, 다른 파일은 이 섹션을 가리킨다. 예외로 `src/crews/notion_edit/config/tasks.yaml`에는 이 섹션의 요약이 있다(그 Crew의 에이전트에는 파일 읽기 도구가 없다). 이 섹션을 고치면 그 요약도 함께 고친다.
+노션 문서를 쓰고 고칠 때 따르는 규칙의 원본은 이 섹션 하나다(기준 2026-12-05, 노션 편집 경로는 2026-12-06 변경). Claude Code, `.claude/agents/` 서브에이전트, Crew(`python main.py docs`, `python main.py notion-edit`)가 모두 이 섹션을 따르고, 다른 파일은 이 섹션을 가리킨다. 예외로 `src/crews/notion_edit/config/tasks.yaml`에는 이 섹션의 요약이 있다(그 Crew의 에이전트에는 파일 읽기 도구가 없다). 이 섹션을 고치면 그 요약도 함께 고친다.
 
 노션 워크스페이스 전체의 구조, 회사 영역 경계, 공개 페이지 규칙은 노션 `0. 워크스페이스 안내` 페이지가 원본이다. 이 섹션과 함께 그 페이지의 규칙을 지킨다(페이지 ID는 `config/notion_pages.json`의 `워크스페이스 안내`).
 
@@ -252,15 +273,16 @@ python scripts/translate_content.py --questions-only  # 질문만
 3. 작업을 모두 마친 뒤 구조와 모든 페이지가 의도대로 정리됐는지 예외 없이 검토한다. 편집한 페이지를 다시 읽어 편집안과 대조하고, 남은 찌꺼기 글자, 원치 않는 자동 링크, 금지된 링크가 없는지 본다.
 4. 편집안 형식: 페이지별로 번호 붙인 연산(`SUB` 글자 일부 교체, `CELL` 표 셀 교체, `REPLACE` 연속 블록 교체, `INSERT_AFTER` 삽입, `DELETE` 삭제, `TITLE` 제목 변경). 연산마다 근거(파일:줄, 커밋)를 붙인다. 끝에 (1) 바꾸지 않기로 한 항목과 이유 (2) 사용자 결정 필요 목록 (3) 노션 밖(레포 문서 등) 메모를 둔다.
 
-- 서기에이전트는 모든 노션 작업이 반드시 거치는 관문이다(필수). 1번의 관점 중 하나로 반드시 넣고, 문서 감사와 편집안 초안으로 사실 감사와 문서 간 일관성 점검을 맡는다. 서기에이전트를 거치지 않은 편집안은 노션에 반영하지 않는다.
+- 서기에이전트는 노션 문서 편집이 반드시 거치는 관문이다(필수). 1번의 관점 중 하나로 반드시 넣고, 문서 감사와 편집안 초안으로 사실 감사와 문서 간 일관성 점검을 맡는다. 서기에이전트를 거치지 않은 편집안은 노션에 반영하지 않는다. 예외: 에이전트 작업 기록(회의록, 결정사항)은 GUI 확인함의 사람 승인이 관문이다. 오케스트 기록은 코드(`src/core/followup.py`)가 출처 붙은 사실 줄만 `오케스트 현황` 끝에 덧붙이고, 그 페이지를 사람이 만들어 `config/notion_pages.json`에 등록했을 때만 쓴다(`docs/renewal.md` 5-6).
   - 실행: `DocumentationCrew`(`python main.py docs`, 산출물 `output/notion-update-draft.md`). 이 장비에서 Crew를 돌릴 수 없으면(Ollama 미설치 등) 같은 페르소나의 Claude Code 서브에이전트 `doc-secretary`(`.claude/agents/doc-secretary.md`)로 대신하고, 어느 쪽을 썼는지 답변에 남긴다.
-- `python main.py notion-edit`는 페이지 1개에 대한 편집안(`output/notion-edit-result.md`)을 만든다. 이것도 1번의 관점 중 하나로 쓸 수 있다.
+- `python main.py notion-edit`는 페이지 1개에 대한 편집안을 쓰고 노션에 반영한다(`output/notion-edit-result.md`). `--dry-run`이면 편집안만 쓰며, 이때는 1번의 관점 중 하나로 쓸 수 있다.
 
 #### 레포 변경 시 노션 반영 (필수)
 
 - 이 레포의 노션 문서는 `AI-orchestrator` 페이지와 그 하위 페이지다. 페이지 ID는 `config/notion_pages.json`의 `AI-orchestrator`에 있다.
+- 에이전트가 쓰는 작업 기록(`Phase별 마일스톤 & 체크리스트`, `산출물 레지스트리`, `의사결정 기록`, `에이전트 회의록`)은 `AI-orchestrator` 아래 `에이전트 작업 기록` 묶음에만 둔다(2026-12-06). 위치 규칙의 원본은 노션 `0. 워크스페이스 안내`의 "새 페이지를 둘 곳"이다.
 - 이 레포에 변경(코드, 설정, 에이전트 정의, Crew 프롬프트, 스크립트, 레포 문서)이 생기면 같은 작업 안에서 노션 반영 여부를 판단한다. 커밋 여부와 상관없이 작업 트리에 변경이 생긴 시점부터 적용한다.
-  - 노션 문서 내용에 영향이 있으면 위 작업 절차대로 편집안을 만들고 브라우저 UI로 반영한다. 반영 전에 사용자 확인이 필요하면 편집안과 함께 묻는다.
+  - 노션 문서 내용에 영향이 있으면 위 작업 절차대로 편집안을 만들고 노션 편집 에이전트(또는 Claude Code)가 노션 API로 반영한다. 반영 전에 사용자 확인이 필요하면 편집안과 함께 묻는다.
   - 영향이 없으면 반영하지 않는다.
 - 작업을 마칠 때 답변에 `노션 반영: 완료`, `노션 반영: 대기(이유)`, `노션 반영: 불필요(이유)` 중 한 줄을 남긴다.
 - Claude Code에서는 `.claude/settings.json`의 Stop 훅(`.claude/hooks/notion-sync-check.sh`)이 이 규칙을 강제한다. 마지막 점검 뒤 레포 상태(HEAD, 변경 내용, 추적하지 않는 파일)가 바뀐 채로 작업을 끝내려 하면 한 번 멈추고 위 판단을 요구한다. 점검 상태는 `.git/claude-notion-sync-state`에 저장한다(git에 올라가지 않는다).
@@ -279,7 +301,7 @@ python scripts/translate_content.py --questions-only  # 질문만
 - 기록 문서(기획서, PRD, 회의록, 시장 조사, 조사 레퍼런스): 본문을 다시 쓰지 않는다. 맨 위 안내 한두 줄이나 "구현 →"으로 시작하는 연결 줄만 붙인다.
 - 살아 있는 문서(허브, 현황, 사용법, 스펙, 체크리스트): 낡은 블록만 고친다. 섹션 대부분이 낡았으면(예: 표 전체가 TBD) 섹션을 통째로 바꾼다.
 - 같은 내용을 두 벌 두지 않는다. 한 곳에 두고 다른 곳은 그곳을 가리킨다. 예: 노션 페이지 이름과 ID 매핑은 `config/notion_pages.json` 한 곳에 두고, 다른 파일에 페이지 ID를 다시 적지 않는다.
-- 하지 않는 것: 페이지 삭제, 새 페이지 생성, 공유 설정 변경, 공용 계정 정보 수정. 필요하면 "사용자 결정 필요" 목록에만 적는다. 페이지 제목 변경은 허용한다.
+- 하지 않는 것: 페이지 삭제, 새 페이지 생성, 공유 설정 변경, 공용 계정 정보 수정. 필요하면 "사용자 결정 필요" 목록에만 적는다. 페이지 제목 변경은 허용한다. 예외: 확인함 승인은 `에이전트 회의록` 아래에 회의별 하위 페이지를 만든다.
 - 고칠 필요가 없는 페이지는 "변경 없음"과 이유를 한 줄로 남긴다.
 
 #### 문체와 형식
@@ -300,17 +322,17 @@ python scripts/translate_content.py --questions-only  # 질문만
 
 #### 노션 편집 경로
 
-- 노션 페이지 편집은 노션 API를 쓰지 않고 브라우저 UI(Claude in Chrome)에서 한다.
-- 레포의 노션 API 도구는 코드에 남아 있지만 페이지 읽기, 검색, 쿼리와 편집안 작성에만 쓴다. 해당하는 것: 도구 `list_notion_pages`, `read_notion_page`, `read_notion_page_full`, `search_notion_blocks`, `query_notion_database`, 명령 `python main.py notion list`, `notion read`, `notion search`, `python main.py docs`(감사와 편집안 초안), `python main.py notion-edit`(편집안).
-- 아래 쓰기 경로는 코드에 있지만 노션 편집에 쓰지 않는다.
-  - 도구: `append_to_notion_page`, `update_notion_block`, `delete_notion_block`, `insert_after_notion_block`, `create_notion_child_page`
-  - 명령: `python main.py notion write`, `notion update`, `notion delete`, `notion insert`, `python main.py artifacts`, `python main.py meetings`
-  - 스크립트: `scripts/sync_notion.py`, `scripts/sync_artifacts.py`, `scripts/sync_meeting_notes.py`, 그 밖에 노션에 쓰는 `scripts/` 스크립트
-  - `NotionEditCrew`와 `DocumentationCrew`의 에이전트에는 노션 쓰기 도구를 연결하지 않는다(`src/crews/notion_edit/crew.py`, `src/crews/documentation/crew.py`). 두 Crew는 편집안 파일만 만든다.
-  - GUI 확인함의 승인(`src/gui/review.py`의 `approve`)은 노션에 쓰지 않는다. 대기 항목을 `output/_review/approved/`로 옮기고 초안은 `output/meetings/`에 남긴다.
+- 노션 편집은 에이전트가 노션 API 도구로 한다(2026-12-06 사용자 결정, 그 전에는 브라우저 UI 전용이었다). 토큰은 로컬 `.env`의 `NOTION_TOKEN`이다.
+  - 문서 편집: 노션 편집 에이전트. CLI `python main.py notion-edit`(`NotionEditCrew`, 쓰기 도구 `update_notion_block`, `insert_after_notion_block`, `append_to_notion_page`), GUI 지시 채팅 `@notion-editor`(위 세 도구와 `create_notion_child_page`). 반영 뒤 페이지를 다시 읽어 확인한다
+  - 에이전트 작업 기록: GUI 확인함 승인(`src/gui/review.py`의 `approve`)이 회의록을 `에이전트 회의록` 아래 하위 페이지(제목 "날짜 안건")로 만들고, 결정사항을 `의사결정 기록` 끝에 덧붙인다. 노션 쓰기가 실패해도 승인은 유지되고 `POST /api/review/<run_id>/republish`로 다시 쓴다
+  - 문서 감사와 편집안: `DocumentationCrew`(`python main.py docs`)와 GUI `@docs`(`src/gui/notion_docs.py`)는 서기에이전트가 편집안만 만든다. 반영은 노션 편집 에이전트가 한다
+  - 블록 삭제(`delete_notion_block`, `python main.py notion delete`)는 에이전트에게 연결하지 않는다. 사람이 CLI로 한다
+  - 그 밖의 쓰기 경로(`python main.py notion write`, `notion update`, `notion insert`, `artifacts`, `meetings`, `scripts/sync_notion.py`, `scripts/sync_artifacts.py`, `scripts/sync_meeting_notes.py`)도 쓸 수 있다
+- 워크스페이스: 노션을 끈 워크스페이스(예: 회사 업무)에서는 노션 도구가 읽기, 쓰기 모두 거절하고, 확인함 승인과 오케스트 기록도 노션에 쓰지 않는다(`src/core/workspace.py`, `src/tools/notion_tools.py`).
+- 로컬 전용 회의: 지시에 `#로컬`(`#local`)이 있거나 "노션에 올리지 않는다" 같은 문구가 있으면 그 회의 결과는 승인해도 노션에 쓰지 않는다(`src/gui/dispatch.py`의 `is_local_only`). 회사 자료를 다룬 회의는 이 표시를 붙인다(아래 "보안과 분리").
 - 노션 연동이 페이지를 읽지 못하면(404, 페이지가 연동에 연결되지 않음) GUI 채팅에 `점검 경고`, `노션 접근 오류`로 뜬다(`src/gui/health.py`, `src/tools/notion_tools.py`의 `ERROR_HOOKS`). 연결은 사용자가 정하고, 노션에서 페이지 ••• → 더 보기 → 연결에서 연동을 추가한다.
-- API 읽기 도구는 글자만 돌려주어 링크가 보이지 않는다(`src/tools/notion_tools.py`). 작업 절차 3번의 링크 확인은 UI에서 한다.
-- 공개 API로는 표 열 너비를 바꿀 수 없다(표 블록은 열 개수와 머리행/머리열 여부만 다룬다). 표 너비 맞추기는 UI에서 한다.
+- API 읽기 도구는 글자만 돌려주어 링크가 보이지 않는다(`src/tools/notion_tools.py`). 작업 절차 3번의 링크 확인과 표 열 너비 맞추기(공개 API로는 열 너비를 바꿀 수 없다)는 브라우저 UI에서 한다.
+- 마크다운 변환은 제목, 글머리 목록, 인용, 단락, 코드 블록과 인라인 굵게, 인라인 코드만 만든다(위 "Notion API 안전 마진"). 표 셀(`CELL`)과 페이지 제목(`TITLE`)을 고치는 도구는 없어 그 연산은 브라우저 UI에서 한다.
 
 ### 금지 사항
 

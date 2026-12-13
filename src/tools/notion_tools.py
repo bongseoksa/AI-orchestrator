@@ -37,11 +37,16 @@ PAGE_ID_MAP: dict[str, str] = _load_page_id_map()
 # 훅은 오류 문장 하나를 받는다. 훅 예외는 도구 실행을 멈추지 않는다.
 ERROR_HOOKS: list = []
 
+# 성공한 노션 쓰기 기록 (도구 이름, 대상 ID). 에이전트의 "반영됨" 보고를 실제 호출과 대조하는 근거다.
+# 로컬 모델은 도구를 부르지 않고 반영했다고 쓰기도 한다(2026-12-06 notion-edit 실행에서 확인).
+WRITE_LOG: list[tuple[str, str]] = []
+
 
 def _report(path: str, msg: str) -> str:
     text = f"{msg} (요청: {path})"
     if "404" in msg and ("/pages/" in path or "/blocks/" in path):
-        text += " — 노션에서 해당 페이지를 연동에 연결했는지 확인하세요(••• → 더 보기 → 연결)"
+        text += (" — 페이지가 지워졌거나 옮겨졌으면 `config/notion_pages.json`의 ID를 고치고,"
+                 " 그대로 있으면 연동에 연결했는지 확인하세요(••• → 더 보기 → 연결)")
     for hook in ERROR_HOOKS:
         try:
             hook(text)
@@ -69,6 +74,15 @@ def _api_request(
     """Notion API에 요청을 보낸다. 오류는 {"error": ...}로 돌려주고, quiet가 아니면 ERROR_HOOKS에 알린다."""
     def fail(msg: str) -> dict:
         return {"error": msg if quiet else _report(path, msg)}
+
+    # 워크스페이스 분리(docs/renewal.md 5-8): 노션을 끈 워크스페이스에서는 호출 자체를 막는다.
+    # 검색(/search)과 DB 조회(/databases/.../query)는 POST지만 읽기다.
+    from src.core.workspace import WorkspaceViolation, notion_allowed
+    write = method in ("PATCH", "DELETE") or (method == "POST" and path.startswith("/pages"))
+    try:
+        notion_allowed(write=write)
+    except WorkspaceViolation as e:
+        return {"error": str(e)}
 
     token = _get_token()
     if not token:
@@ -198,17 +212,19 @@ def _parse_inline_formatting(text: str) -> list[dict]:
 
 
 def _parse_inline_simple(text: str) -> list[dict]:
-    """인라인 볼드(**text**)를 Notion rich_text 배열로 변환한다."""
+    """인라인 볼드(**text**)와 인라인 코드(`code`)를 Notion rich_text 배열로 변환한다.
+    인라인 코드는 파일 경로가 노션에서 자동 링크로 바뀌는 것을 막는다(CLAUDE.md "문체와 형식")."""
     parts: list[dict] = []
-    pattern = re.compile(r"\*\*(.+?)\*\*")
+    pattern = re.compile(r"\*\*(.+?)\*\*|`([^`\n]+)`")
     last_end = 0
     for match in pattern.finditer(text):
         if match.start() > last_end:
             parts.append({"type": "text", "text": {"content": text[last_end:match.start()]}})
+        bold, code = match.group(1), match.group(2)
         parts.append({
             "type": "text",
-            "text": {"content": match.group(1)},
-            "annotations": {"bold": True},
+            "text": {"content": bold if bold is not None else code},
+            "annotations": {"bold": True} if bold is not None else {"code": True},
         })
         last_end = match.end()
     if last_end < len(text):
@@ -284,6 +300,15 @@ def _markdown_to_blocks(markdown: str) -> list[dict]:
             blocks.append({
                 "object": "block", "type": "bulleted_list_item",
                 "bulleted_list_item": {"rich_text": _parse_inline_formatting(text)},
+            })
+            i += 1
+            continue
+
+        # 인용 ("> " — 기존 노션 본문의 "구현 →" 메모가 인용 블록이다)
+        if line.strip().startswith("> "):
+            blocks.append({
+                "object": "block", "type": "quote",
+                "quote": {"rich_text": _parse_inline_formatting(line.strip()[2:].strip())},
             })
             i += 1
             continue
@@ -406,6 +431,7 @@ def append_to_notion_page(page: str, markdown_content: str) -> str:
 
     chunks_sent = (len(blocks) + MAX_BLOCKS_PER_REQUEST - 1) // MAX_BLOCKS_PER_REQUEST
     chunk_info = f" ({chunks_sent}회 분할 전송)" if chunks_sent > 1 else ""
+    WRITE_LOG.append(("append_to_notion_page", page_id))
     return f"Notion 페이지에 {total_added}개 블록 추가 완료{chunk_info} (page_id: {page_id})"
 
 
@@ -529,6 +555,7 @@ def update_notion_block(block_id: str, new_content: str) -> str:
     if "error" in resp:
         return f"블록 수정 실패: {resp['error']}"
 
+    WRITE_LOG.append(("update_notion_block", block_id))
     return f"블록 수정 완료 (id: {block_id}, type: {btype})\n  이전: {old_text[:200]}\n  이후: {new_content[:200]}"
 
 
@@ -573,12 +600,17 @@ def insert_after_notion_block(page: str, after_block_id: str, markdown_content: 
         })
         if "error" in resp:
             return f"삽입 실패: {resp['error']} (이전 {total_added}개는 반영됨)"
+        # 응답의 results는 부모의 자식 목록(최대 100개)이라 개수로 쓰면 안 된다. 보낸 블록 수를 센다
         results = resp.get("results", [])
-        total_added += len(results)
+        total_added += len(chunk)
         # 다음 청크는 마지막으로 삽입된 블록 뒤에
-        if results:
+        ids = [r["id"] for r in results]
+        if current_after in ids and ids.index(current_after) + len(chunk) < len(ids):
+            current_after = ids[ids.index(current_after) + len(chunk)]
+        elif results:
             current_after = results[-1]["id"]
 
+    WRITE_LOG.append(("insert_after_notion_block", after_block_id))
     return f"블록 {after_block_id} 뒤에 {total_added}개 블록 삽입 완료"
 
 

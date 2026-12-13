@@ -1,0 +1,9 @@
+# 실행 부서 — 결정 뒤 실행만 한다. @멘션으로만 부른다. 구성원을 늘리지 않는다
+id: execution
+name: 실행
+leader: null
+assignable: false
+mention_only: [codegen-developer, notion-editor]
+tools: [list_directory, list_directory_recursive, read_file, write_file]
+write: true
+members: []

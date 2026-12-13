@@ -32,21 +32,10 @@ ENV_PATH = PROJECT_ROOT / ".env"
 NOTION_API_BASE = "https://api.notion.com/v1"
 NOTION_VERSION = "2022-06-28"
 
-# 페이지 이름 → Notion 페이지 ID 매핑
-PAGE_ID_MAP: dict[str, str] = {
-    "메인 허브": "3a0141f8-c327-80eb-ba18-d9637ff76f63",
-    "AI Interview": "3a0141f8-c327-80eb-ba18-d9637ff76f63",
-    "기획서": "3a0141f8-c327-81fe-bfbf-e35fd03e8c19",
-    "사업계획서": "3a0141f8-c327-8186-9810-c8c025aa943b",
-    "프로젝트 진행 가이드": "3a0141f8-c327-81ba-9d0e-e7444b9d2df8",
-    "진행 가이드": "3a0141f8-c327-81ba-9d0e-e7444b9d2df8",
-    "에이전트 조직 구조": "3a0141f8-c327-81e1-8d29-d4698f6e6161",
-    "의사결정 기록": "3a0141f8-c327-81fd-8884-e1a9447b1fc0",
-    "Step 1 시장 조사 보고서": "3a0141f8-c327-8189-8d69-dbc5531fff9a",
-    "Step 2 PRD": "3a0141f8-c327-8111-a9bd-f62a1d4a92b9",
-    "Step 3 Handoff": "3a0141f8-c327-8153-bd9f-ce64916fda71",
-    "시드 데이터 뱅크": "3a0141f8-c327-81a8-9d4e-e9aaeb3665a3",
-}
+# 페이지 이름 → Notion 페이지 ID 매핑 (유일한 원본: config/notion_pages.json)
+PAGE_ID_MAP: dict[str, str] = json.loads(
+    (PROJECT_ROOT / "config" / "notion_pages.json").read_text(encoding="utf-8")
+)
 
 
 @dataclass

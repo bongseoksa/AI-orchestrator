@@ -76,9 +76,13 @@ class CrewExecutionLogger(BaseEventListener):
     def _ensure_file(self, crew_name: str = "unknown") -> IO[str]:
         """로그 파일을 열거나 이미 열려있으면 재사용한다."""
         if self._file is None or self._file.closed:
-            LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            # 워크스페이스가 기본값이 아니면 logs/<워크스페이스>/에 따로 쓴다(docs/renewal.md 5-8)
+            from src.core.workspace import current, registry
+            w = current()
+            d = LOGS_DIR if w.id == registry().default_id else LOGS_DIR / w.id
+            d.mkdir(parents=True, exist_ok=True)
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            path = LOGS_DIR / f"{crew_name}_{ts}.log"
+            path = d / f"{crew_name}_{ts}.log"
             self._file = open(path, "a", encoding="utf-8")
         return self._file
 
