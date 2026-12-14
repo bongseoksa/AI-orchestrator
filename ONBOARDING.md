@@ -9,7 +9,7 @@
 
 - **CrewAI**: Python 기반 멀티에이전트 프레임워크. role/goal/backstory로 에이전트를 정의하고 Task/Crew로 워크플로우를 구성한다
 - **Ollama**: 로컬 LLM 실행 도구. 모델을 pull해 로컬에서 추론하고 API 서버(`http://localhost:11434`)를 제공한다
-- **YAML 에이전트 정의**: `agents/*.yaml`이 11개 에이전트의 원본 정의(Single Source of Truth)
+- **YAML 에이전트 정의**: `agents/*.yaml`이 12개 에이전트의 원본 정의(Single Source of Truth). `ux-designer`는 GUI UX 부서 리더 전용(Crew 없음)
 - **Claude Code 서브에이전트**: `.claude/agents/*.md`(7개)는 Claude Code가 인식하는 페르소나. CrewAI와 별도
 - **Crew**: CrewAI의 실행 단위. 여러 Agent + Task를 묶어 실행한다(이 레포의 Crew는 모두 sequential)
 - **에이전트 사무실 GUI**: Crew 실행, 지시 채팅(라운드 회의), 확인함(승인 큐)을 브라우저에서 다루는 화면(`src/gui/`)
@@ -159,7 +159,7 @@ deactivate   # 가상환경 비활성화
 ## 7. 프로젝트 구조
 
 ```
-agents/               # 에이전트 YAML 정의 원본 (11개, SSOT)
+agents/               # 에이전트 YAML 정의 원본 (12개, SSOT)
 config/
   notion_pages.json   # 노션 페이지 이름 ↔ ID 매핑 (유일한 원본)
 src/

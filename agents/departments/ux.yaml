@@ -1,0 +1,12 @@
+# UX 부서 — 2026-12-14 신설(사용자 지시). 레퍼런스 체크, 사용 흐름, 시각 디자인
+id: ux
+name: UX
+leader: ux-designer
+model_tier: high
+goal: 사용자가 서비스를 고르고 다시 찾고 권하게 만드는 경험을 근거로 설계한다
+tools: [list_directory, list_directory_recursive, read_file, web_search, web_fetch]
+write: false
+members:
+  - {persona_id: ux-research, role: UX 리서치 담당, focus: 경쟁 서비스와 사용자 후기 근거}
+  - {persona_id: ux-flow, role: 사용 흐름 담당, focus: 첫 방문에서 결과, 재방문, 공유까지의 단계}
+  - {persona_id: ux-visual, role: 시각 디자인 담당, focus: 화면 위계, 분위기, 브랜드 일관성}

@@ -4,7 +4,7 @@
 
 ## Overview
 
-11개 에이전트 페르소나(YAML)를 정의하고, CrewAI + Ollama로 자율 실행하는 멀티에이전트 시스템. 에이전트 작업 과정을 보고 지시하는 웹 GUI("에이전트 사무실")를 포함한다.
+12개 에이전트 페르소나(YAML, 11개는 Crew용, UX 리드는 GUI 부서용)를 정의하고, CrewAI + Ollama로 자율 실행하는 멀티에이전트 시스템. 에이전트 작업 과정을 보고 지시하는 웹 GUI("에이전트 사무실")를 포함한다.
 
 - **Framework**: CrewAI 1.15.x (MIT, self-hosted)
 - **LLM**: Ollama local, 기본 `gemma4:12b` (선택 `gemma4:26b`, Apache 2.0)
