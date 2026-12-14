@@ -4,7 +4,7 @@
 
 ## 레포 목적
 
-- 11개 에이전트의 페르소나 정의 원본 (YAML) 관리
+- 12개 에이전트의 페르소나 정의 원본 (YAML) 관리. 11개는 Crew가 쓰고, `ux-designer`는 GUI UX 부서 리더 전용(2026-12-14 신설)
 - 각 레포(web/server)의 `.claude/agents/` 서브에이전트 생성 스크립트
 - Phase별 워크플로우 정의
 - 환경 설정/모델 선정 상세: `ONBOARDING.md` 참조
@@ -52,7 +52,7 @@
 ## 디렉토리 구조
 
 ```
-agents/               # 에이전트 YAML 정의 원본 (11개, 부서 리더 페르소나)
+agents/               # 에이전트 YAML 정의 원본 (12개, 부서 리더 페르소나. `ux-designer`는 Crew 없이 GUI 부서만)
   departments/        # 부서 정의 (리더, 구성원, 역할 그룹, 도구, 결정 영역). docs/renewal.md 5-3
 projects/             # 프로젝트 맥락 파일(<프로젝트>/context.md). 워크스페이스 설정의 `project`가 가리킨다
 config/
@@ -204,7 +204,7 @@ python scripts/translate_content.py --questions-only  # 질문만
 | CodegenCrew | 코드 생성 개발자 *(인라인)* | 타 레포(web/server) 코드 파일 생성 |
 | NotionEditCrew | 노션 편집 에이전트 *(인라인)* | 키워드 검색 → AI 검증 → 블록 단위 편집안 → 노션 반영 |
 
-> YAML 정의(`agents/`): 11개 — Crew 내 `config/agents.yaml`로 관리되는 에이전트
+> YAML 정의(`agents/`): 12개 — 11개는 Crew 내 `config/agents.yaml`로 관리되는 에이전트, `ux-designer`는 GUI UX 부서(`agents/departments/ux.yaml`) 리더 전용으로 Crew가 없다
 > 인라인 정의: 2개 — CodegenCrew, NotionEditCrew의 에이전트는 `agents/`에 원본 YAML 없이 각 Crew의 `config/agents.yaml`에만 정의
 
 > 모든 Crew는 Tier 1 슬롯(`HIGH_PERF_MODEL`, 기본 `gemma4:12b`)을 쓴다. 26b는 `ORCH_HIGH_PERF_MODEL=gemma4:26b`로 지정

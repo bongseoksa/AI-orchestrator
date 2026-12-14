@@ -49,6 +49,7 @@ const OUTLINE = '#1A1410';
 const ROLES = {
   'doc-secretary':       { outfit: 'vest',    shirt: '#B89A6A', item: 'notebook',  glasses: true },
   'frontend-senior':     { outfit: 'hoodie',  shirt: '#C7783A', hat: 'headphones', item: 'tablet' },
+  'ux-designer':         { outfit: 'hoodie',  shirt: '#8E6CC9', hat: 'none',       item: 'tablet' },
   'backend-senior':      { outfit: 'hoodie',  shirt: '#2F3E5A', item: 'server' },
   'fullstack-architect': { outfit: 'shirt', shirt: '#3E6FB0', hat: 'hardhat', item: 'blueprint' },
   'product-manager':     { outfit: 'suit',    shirt: '#4A5A78', tie: '#8A2E3B', item: 'phone' },
